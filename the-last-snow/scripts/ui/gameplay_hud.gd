@@ -1,34 +1,58 @@
 class_name GameplayHUD
 extends CanvasLayer
 
-## Minimal Victorian Christmas gameplay HUD, Pause overlay, and Defeat screen.
+## Compact premium Victorian Christmas gameplay HUD, Pause overlay, and Defeat screen.
 ## Remains completely hidden during the introductory cinematic.
+## Unifies tutorial instructions, objective text, and transient notifications into a
+## single sleek top ribbon so the upper battlefield stays unobstructed.
 
 signal resume_requested()
 signal restart_requested(replay_intro: bool)
 
-const COL_GOLD := Color("#D8B464")
-const COL_NAVY := Color("#10192A")
-const COL_BURGUNDY := Color("#74232B")
-const COL_ICE := Color("#8CD1F7")
-const COL_IVORY := Color("#F5EFE2")
+const COL_GOLD := Color("#D8B86A")
+const COL_GOLD_MUTED := Color("#B89852")
+const COL_NAVY := Color("#0C1322")
+const COL_BURGUNDY := Color("#6E2028")
+const COL_CRIMSON := Color("#A8303A")
+const COL_AMBER := Color("#DF943E")
+const COL_ICE := Color("#8FD4FA")
+const COL_SNOW := Color("#EAF4FC")
+const COL_IVORY := Color("#F4EFE3")
+const COL_IVORY_MUTED := Color("#D7CEBC")
 
 var _hud_root: Control = null
+var _castle_panel: PanelContainer = null
 var _castle_label: Label = null
+var _castle_value_label: Label = null
 var _castle_bar: ProgressBar = null
+var _castle_fill_style: StyleBoxFlat = null
+
 var _objective_panel: PanelContainer = null
 var _objective_label: Label = null
+var _objective_style_normal: StyleBoxFlat = null
+var _objective_style_toast: StyleBoxFlat = null
+
 var _snowball_label: Label = null
+var _snowball_value_label: Label = null
 var _snowball_bar: ProgressBar = null
 var _speed_label: Label = null
+var _speed_bar: ProgressBar = null
+var _speed_fill_style: StyleBoxFlat = null
+
+var _hints_panel: PanelContainer = null
 var _hints_label: Label = null
-var _toast_panel: PanelContainer = null
-var _toast_label: Label = null
+
 var _pause_overlay: ColorRect = null
 var _defeat_overlay: ColorRect = null
 var _defeat_stats_label: Label = null
 
+var _current_objective_text: String = ""
 var _toast_timer: float = 0.0
+var _toast_fade_t: float = 0.0
+var _castle_hp_ratio: float = 1.0
+var _ui_time: float = 0.0
+var _target_castle_val: float = 100.0
+var _target_snowball_val: float = 0.0
 
 
 func _ready() -> void:
@@ -41,10 +65,28 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	_ui_time += delta
+
+	# Smooth restrained progress bar interpolation
+	if _castle_bar != null:
+		_castle_bar.value = lerpf(_castle_bar.value, _target_castle_val, clampf(delta * 10.0, 0.0, 1.0))
+	if _snowball_bar != null:
+		_snowball_bar.value = lerpf(_snowball_bar.value, _target_snowball_val, clampf(delta * 12.0, 0.0, 1.0))
+
+	# Subtle restrained pulse on castle bar when critically low
+	if _castle_fill_style != null and _castle_hp_ratio < 0.38:
+		var pulse := 0.5 + 0.5 * sin(_ui_time * 5.0)
+		_castle_fill_style.bg_color = COL_CRIMSON.lerp(Color("#D6484E"), pulse * 0.45)
+
+	# Unified top-center ribbon toast timer -> smoothly reverts to active objective/tutorial
 	if _toast_timer > 0.0:
 		_toast_timer -= delta
-		if _toast_timer <= 0.0 and _toast_panel != null:
-			_toast_panel.visible = false
+		if _toast_fade_t < 1.0:
+			_toast_fade_t = minf(1.0, _toast_fade_t + delta * 6.0)
+			if _objective_panel != null:
+				_objective_panel.modulate.a = lerpf(0.72, 1.0, _toast_fade_t)
+		if _toast_timer <= 0.0:
+			_apply_banner_state(false, "")
 
 
 func set_hud_visible(vis: bool) -> void:
@@ -65,48 +107,83 @@ func set_defeat_visible(vis: bool, defeated_count: int = 0) -> void:
 
 
 func update_castle_health(current: float, maximum: float) -> void:
-	if _castle_label != null:
-		_castle_label.text = "ЗАМОК: %d / %d" % [int(roundf(current)), int(roundf(maximum))]
+	var max_safe := maxf(1.0, maximum)
+	_castle_hp_ratio = clampf(current / max_safe, 0.0, 1.0)
+	_target_castle_val = clampf(current, 0.0, max_safe)
+	if _castle_value_label != null:
+		_castle_value_label.text = "%d / %d" % [int(roundf(current)), int(roundf(maximum))]
 	if _castle_bar != null:
-		_castle_bar.max_value = maxf(1.0, maximum)
-		_castle_bar.value = clampf(current, 0.0, maximum)
+		_castle_bar.max_value = max_safe
+		if absf(_castle_bar.value - _target_castle_val) > max_safe * 0.5:
+			_castle_bar.value = _target_castle_val
+	if _castle_fill_style != null and _castle_hp_ratio >= 0.38:
+		_castle_fill_style.bg_color = COL_CRIMSON.lerp(Color("#B83B40"), _castle_hp_ratio * 0.4)
 
 
 func update_objective(text: String) -> void:
-	if _objective_label != null:
-		_objective_label.text = text
-	if _objective_panel != null:
-		_objective_panel.visible = not text.is_empty()
+	_current_objective_text = text
+	if _toast_timer <= 0.0:
+		_apply_banner_state(false, "")
 
 
 func update_snowball(snow_amount: float, max_snow: float, speed_multiplier: float, is_holding: bool) -> void:
+	var max_safe := maxf(1.0, max_snow)
 	var pct := int(roundf(clampf(speed_multiplier, 0.0, 1.0) * 100.0))
-	if _snowball_label != null:
-		_snowball_label.text = "СНЕЖНЫЙ КОМ: %d / %d" % [int(roundf(snow_amount)), int(roundf(max_snow))]
+	_target_snowball_val = clampf(snow_amount, 0.0, max_safe)
+	if _snowball_value_label != null:
+		_snowball_value_label.text = "%d / %d" % [int(roundf(snow_amount)), int(roundf(max_snow))]
 	if _snowball_bar != null:
-		_snowball_bar.max_value = maxf(1.0, max_snow)
-		_snowball_bar.value = clampf(snow_amount, 0.0, max_snow)
+		_snowball_bar.max_value = max_safe
+		if snow_amount <= 0.01:
+			_snowball_bar.value = 0.0
 	if _speed_label != null:
-		_speed_label.text = "СКОРОСТЬ: %d%%" % pct
-		_speed_label.add_theme_color_override("font_color", COL_GOLD if pct < 70 else COL_ICE)
+		_speed_label.text = "Скорость  %d%%" % pct
+		var spd_col := COL_ICE if pct >= 75 else (COL_GOLD if pct >= 55 else COL_AMBER)
+		_speed_label.add_theme_color_override("font_color", spd_col)
+		if _speed_fill_style != null:
+			_speed_fill_style.bg_color = spd_col
+	if _speed_bar != null:
+		_speed_bar.value = float(pct)
 	if _hints_label != null:
 		if is_holding:
-			_hints_label.text = "E — Отпустить ком   ·   ПКМ — Прицел   ·   ЛКМ — Запустить   ·   ESC — Пауза"
+			_hints_label.text = "E  Отпустить   ·   ПКМ  Прицел   ·   ЛКМ  Запустить   ·   ESC  Пауза"
 		else:
-			_hints_label.text = "WASD — Движение   ·   E — Создать / Взять снежный ком   ·   ESC — Пауза"
+			_hints_label.text = "WASD  Движение   ·   E  Создать / Взять ком   ·   ESC  Пауза"
 
 
-func show_toast(text: String, duration: float = 2.6) -> void:
-	if _toast_panel == null or _toast_label == null:
+func show_toast(text: String, duration: float = 2.4) -> void:
+	if text.is_empty():
 		return
-	_toast_label.text = text
-	_toast_panel.visible = true
+	# Avoid redundant banner flicker if toast duplicates the active objective
+	if text == _current_objective_text:
+		return
 	_toast_timer = duration
+	_toast_fade_t = 0.0
+	_apply_banner_state(true, text)
+
+
+func _apply_banner_state(is_toast: bool, toast_text: String) -> void:
+	if _objective_panel == null or _objective_label == null:
+		return
+	var display_text := toast_text if is_toast else _current_objective_text
+	if display_text.is_empty():
+		_objective_panel.visible = false
+		return
+	_objective_panel.visible = true
+	_objective_panel.modulate.a = 1.0
+	_objective_label.text = "❄  %s  ❄" % display_text
+	if is_toast and _objective_style_toast != null:
+		_objective_panel.add_theme_stylebox_override("panel", _objective_style_toast)
+	elif _objective_style_normal != null:
+		_objective_panel.add_theme_stylebox_override("panel", _objective_style_normal)
 
 
 func _build_ui() -> void:
 	var serif := SystemFont.new()
 	serif.font_names = PackedStringArray(["Georgia", "Times New Roman", "Cambria", "serif"])
+
+	var clean_sans := SystemFont.new()
+	clean_sans.font_names = PackedStringArray(["Segoe UI", "Trebuchet MS", "Verdana", "sans-serif"])
 
 	_hud_root = Control.new()
 	_hud_root.name = "GameplayHUDRoot"
@@ -114,141 +191,198 @@ func _build_ui() -> void:
 	_hud_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_hud_root)
 
-	# TOP LEFT — Castle Health
-	var castle_panel := PanelContainer.new()
-	castle_panel.set_anchors_preset(Control.PRESET_TOP_LEFT)
-	castle_panel.offset_left = 18.0
-	castle_panel.offset_top = 14.0
-	castle_panel.offset_right = 250.0
-	castle_panel.offset_bottom = 86.0
-	castle_panel.add_theme_stylebox_override("panel", _make_panel_style(COL_NAVY, COL_GOLD, 0.86))
-	castle_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_hud_root.add_child(castle_panel)
+	# =========================================================================
+	# TOP BAR (Responsive MarginContainer so HUD scales cleanly at any aspect)
+	# =========================================================================
+	var top_margin := MarginContainer.new()
+	top_margin.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	top_margin.add_theme_constant_override("margin_left", 14)
+	top_margin.add_theme_constant_override("margin_right", 14)
+	top_margin.add_theme_constant_override("margin_top", 10)
+	top_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_root.add_child(top_margin)
+
+	var top_row := HBoxContainer.new()
+	top_row.alignment = BoxContainer.ALIGNMENT_BEGIN
+	top_row.add_theme_constant_override("separation", 12)
+	top_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_margin.add_child(top_row)
+
+	# --- TOP LEFT: Compact Castle Health Card ---
+	_castle_panel = PanelContainer.new()
+	_castle_panel.custom_minimum_size = Vector2(204, 0)
+	_castle_panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	_castle_panel.add_theme_stylebox_override("panel", _make_card_style(COL_NAVY, COL_GOLD, 0.80))
+	_castle_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_row.add_child(_castle_panel)
 
 	var castle_box := VBoxContainer.new()
-	castle_box.add_theme_constant_override("separation", 6)
+	castle_box.add_theme_constant_override("separation", 5)
 	castle_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	castle_panel.add_child(castle_box)
+	_castle_panel.add_child(castle_box)
+
+	var castle_header := HBoxContainer.new()
+	castle_header.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	castle_box.add_child(castle_header)
 
 	_castle_label = Label.new()
-	_castle_label.text = "ЗАМОК: 100 / 100"
+	_castle_label.text = "✦ ЗАМОК"
+	_castle_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_castle_label.add_theme_font_override("font", serif)
-	_castle_label.add_theme_font_size_override("font_size", 17)
+	_castle_label.add_theme_font_size_override("font_size", 13)
 	_castle_label.add_theme_color_override("font_color", COL_GOLD)
-	castle_box.add_child(_castle_label)
+	castle_header.add_child(_castle_label)
+
+	_castle_value_label = Label.new()
+	_castle_value_label.text = "100 / 100"
+	_castle_value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_castle_value_label.add_theme_font_override("font", clean_sans)
+	_castle_value_label.add_theme_font_size_override("font_size", 13)
+	_castle_value_label.add_theme_color_override("font_color", COL_IVORY)
+	castle_header.add_child(_castle_value_label)
 
 	_castle_bar = ProgressBar.new()
 	_castle_bar.max_value = 100.0
 	_castle_bar.value = 100.0
 	_castle_bar.show_percentage = false
-	_castle_bar.custom_minimum_size = Vector2(190, 12)
-	_castle_bar.add_theme_stylebox_override("background", _make_bar_style(Color(0.08, 0.1, 0.16, 0.95)))
-	_castle_bar.add_theme_stylebox_override("fill", _make_bar_style(COL_BURGUNDY.lightened(0.22)))
+	_castle_bar.custom_minimum_size = Vector2(180, 8)
+	_castle_bar.add_theme_stylebox_override("background", _make_bar_bg_style())
+	_castle_fill_style = _make_bar_fill_style(COL_CRIMSON.lightened(0.14))
+	_castle_bar.add_theme_stylebox_override("fill", _castle_fill_style)
 	castle_box.add_child(_castle_bar)
 
-	# TOP CENTER — Objective / Tutorial Instruction
+	# --- TOP CENTER: Single Unified Slim Objective / Tutorial / Alert Ribbon ---
+	var center_spacer := CenterContainer.new()
+	center_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	center_spacer.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	center_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_row.add_child(center_spacer)
+
+	_objective_style_normal = _make_ribbon_style(COL_NAVY, COL_GOLD, 0.78)
+	_objective_style_toast = _make_ribbon_style(COL_BURGUNDY, COL_GOLD, 0.86)
+
 	_objective_panel = PanelContainer.new()
-	_objective_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_objective_panel.offset_left = -245.0
-	_objective_panel.offset_right = 245.0
-	_objective_panel.offset_top = 14.0
-	_objective_panel.offset_bottom = 72.0
-	_objective_panel.add_theme_stylebox_override("panel", _make_panel_style(COL_NAVY, COL_GOLD, 0.88))
+	_objective_panel.add_theme_stylebox_override("panel", _objective_style_normal)
 	_objective_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_hud_root.add_child(_objective_panel)
+	center_spacer.add_child(_objective_panel)
 
 	_objective_label = Label.new()
-	_objective_label.text = "Защитите игрушечный замок!"
+	_objective_label.text = "❄  Защитите игрушечный замок!  ❄"
 	_objective_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_objective_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_objective_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_objective_label.add_theme_font_override("font", serif)
-	_objective_label.add_theme_font_size_override("font_size", 18)
+	_objective_label.add_theme_font_size_override("font_size", 14)
 	_objective_label.add_theme_color_override("font_color", COL_IVORY)
 	_objective_panel.add_child(_objective_label)
 
-	# TOP RIGHT — Snowball Mass & Movement Speed
+	# --- TOP RIGHT: Compact Snowball Capacity & Speed Card ---
 	var sb_panel := PanelContainer.new()
-	sb_panel.set_anchors_preset(Control.PRESET_TOP_RIGHT)
-	sb_panel.offset_left = -265.0
-	sb_panel.offset_top = 14.0
-	sb_panel.offset_right = -18.0
-	sb_panel.offset_bottom = 104.0
-	sb_panel.add_theme_stylebox_override("panel", _make_panel_style(COL_NAVY, COL_ICE, 0.86))
+	sb_panel.custom_minimum_size = Vector2(214, 0)
+	sb_panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	sb_panel.add_theme_stylebox_override("panel", _make_card_style(COL_NAVY, COL_GOLD_MUTED, 0.80))
 	sb_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_hud_root.add_child(sb_panel)
+	top_row.add_child(sb_panel)
 
 	var sb_box := VBoxContainer.new()
-	sb_box.add_theme_constant_override("separation", 5)
+	sb_box.add_theme_constant_override("separation", 4)
 	sb_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	sb_panel.add_child(sb_box)
 
+	var sb_header := HBoxContainer.new()
+	sb_header.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sb_box.add_child(sb_header)
+
 	_snowball_label = Label.new()
-	_snowball_label.text = "СНЕЖНЫЙ КОМ: 0 / 100"
-	_snowball_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_snowball_label.text = "❄ СНЕЖНЫЙ КОМ"
+	_snowball_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_snowball_label.add_theme_font_override("font", serif)
-	_snowball_label.add_theme_font_size_override("font_size", 16)
-	_snowball_label.add_theme_color_override("font_color", COL_IVORY)
-	sb_box.add_child(_snowball_label)
+	_snowball_label.add_theme_font_size_override("font_size", 12)
+	_snowball_label.add_theme_color_override("font_color", COL_ICE)
+	sb_header.add_child(_snowball_label)
+
+	_snowball_value_label = Label.new()
+	_snowball_value_label.text = "0 / 100"
+	_snowball_value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_snowball_value_label.add_theme_font_override("font", clean_sans)
+	_snowball_value_label.add_theme_font_size_override("font_size", 13)
+	_snowball_value_label.add_theme_color_override("font_color", COL_SNOW)
+	sb_header.add_child(_snowball_value_label)
 
 	_snowball_bar = ProgressBar.new()
 	_snowball_bar.max_value = 100.0
 	_snowball_bar.value = 0.0
 	_snowball_bar.show_percentage = false
-	_snowball_bar.custom_minimum_size = Vector2(205, 11)
-	_snowball_bar.add_theme_stylebox_override("background", _make_bar_style(Color(0.08, 0.12, 0.19, 0.95)))
-	_snowball_bar.add_theme_stylebox_override("fill", _make_bar_style(COL_ICE))
+	_snowball_bar.custom_minimum_size = Vector2(190, 7)
+	_snowball_bar.add_theme_stylebox_override("background", _make_bar_bg_style())
+	_snowball_bar.add_theme_stylebox_override("fill", _make_bar_fill_style(COL_ICE))
 	sb_box.add_child(_snowball_bar)
 
+	var speed_row := HBoxContainer.new()
+	speed_row.add_theme_constant_override("separation", 8)
+	speed_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	sb_box.add_child(speed_row)
+
 	_speed_label = Label.new()
-	_speed_label.text = "СКОРОСТЬ: 100%"
-	_speed_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_speed_label.add_theme_font_size_override("font_size", 14)
+	_speed_label.text = "Скорость  100%"
+	_speed_label.add_theme_font_override("font", clean_sans)
+	_speed_label.add_theme_font_size_override("font_size", 11)
 	_speed_label.add_theme_color_override("font_color", COL_ICE)
-	sb_box.add_child(_speed_label)
+	speed_row.add_child(_speed_label)
 
-	# Contextual Toast under Objective
-	_toast_panel = PanelContainer.new()
-	_toast_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
-	_toast_panel.offset_left = -240.0
-	_toast_panel.offset_right = 240.0
-	_toast_panel.offset_top = 88.0
-	_toast_panel.offset_bottom = 132.0
-	_toast_panel.add_theme_stylebox_override("panel", _make_panel_style(COL_BURGUNDY, COL_GOLD, 0.88))
-	_toast_panel.visible = false
-	_toast_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_hud_root.add_child(_toast_panel)
+	_speed_bar = ProgressBar.new()
+	_speed_bar.max_value = 100.0
+	_speed_bar.value = 100.0
+	_speed_bar.show_percentage = false
+	_speed_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_speed_bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_speed_bar.custom_minimum_size = Vector2(60, 4)
+	_speed_bar.add_theme_stylebox_override("background", _make_bar_bg_style())
+	_speed_fill_style = _make_bar_fill_style(COL_ICE)
+	_speed_bar.add_theme_stylebox_override("fill", _speed_fill_style)
+	speed_row.add_child(_speed_bar)
 
-	_toast_label = Label.new()
-	_toast_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_toast_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_toast_label.add_theme_font_size_override("font_size", 16)
-	_toast_label.add_theme_color_override("font_color", COL_IVORY)
-	_toast_panel.add_child(_toast_label)
+	# =========================================================================
+	# BOTTOM CENTER: Slim, Subtle Control Hints
+	# =========================================================================
+	var bottom_margin := MarginContainer.new()
+	bottom_margin.set_anchors_preset(Control.PRESET_BOTTOM_WIDE)
+	bottom_margin.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	bottom_margin.offset_top = -38.0
+	bottom_margin.offset_bottom = 0.0
+	bottom_margin.add_theme_constant_override("margin_bottom", 8)
+	bottom_margin.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_hud_root.add_child(bottom_margin)
 
-	# BOTTOM CENTER — Contextual Action Hints
-	var hints_panel := PanelContainer.new()
-	hints_panel.set_anchors_preset(Control.PRESET_CENTER_BOTTOM)
-	hints_panel.offset_left = -380.0
-	hints_panel.offset_right = 380.0
-	hints_panel.offset_top = -54.0
-	hints_panel.offset_bottom = -16.0
-	hints_panel.add_theme_stylebox_override("panel", _make_panel_style(COL_NAVY, COL_GOLD, 0.80))
-	hints_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_hud_root.add_child(hints_panel)
+	var bottom_center := CenterContainer.new()
+	bottom_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bottom_margin.add_child(bottom_center)
+
+	_hints_panel = PanelContainer.new()
+	var hints_style := _make_ribbon_style(COL_NAVY, Color(COL_GOLD.r, COL_GOLD.g, COL_GOLD.b, 0.44), 0.62)
+	hints_style.content_margin_left = 14.0
+	hints_style.content_margin_right = 14.0
+	hints_style.content_margin_top = 4.0
+	hints_style.content_margin_bottom = 4.0
+	_hints_panel.add_theme_stylebox_override("panel", hints_style)
+	_hints_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	bottom_center.add_child(_hints_panel)
 
 	_hints_label = Label.new()
-	_hints_label.text = "WASD — Движение   ·   E — Создать / Взять снежный ком   ·   ESC — Пауза"
+	_hints_label.text = "WASD  Движение   ·   E  Создать / Взять ком   ·   ESC  Пауза"
 	_hints_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_hints_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_hints_label.add_theme_font_size_override("font_size", 15)
-	_hints_label.add_theme_color_override("font_color", COL_IVORY)
-	hints_panel.add_child(_hints_label)
+	_hints_label.add_theme_font_override("font", clean_sans)
+	_hints_label.add_theme_font_size_override("font_size", 12)
+	_hints_label.add_theme_color_override("font_color", COL_IVORY_MUTED)
+	_hints_panel.add_child(_hints_label)
 
-	# PAUSE OVERLAY
+	# =========================================================================
+	# PAUSE & DEFEAT OVERLAYS (Refined Victorian Christmas Card)
+	# =========================================================================
 	_pause_overlay = _build_modal_overlay(
 		"PauseOverlay",
 		serif,
+		clean_sans,
 		"ПАУЗА",
 		"Защита игрушечного замка приостановлена",
 		[
@@ -258,10 +392,10 @@ func _build_ui() -> void:
 		]
 	)
 
-	# DEFEAT OVERLAY
 	_defeat_overlay = _build_modal_overlay(
 		"DefeatOverlay",
 		serif,
+		clean_sans,
 		"ЗАМОК РАЗРУШЕН",
 		"Армия Мышиного короля прорвалась к игрушечному замку.",
 		[
@@ -275,6 +409,7 @@ func _build_ui() -> void:
 func _build_modal_overlay(
 	overlay_name: String,
 	serif_font: Font,
+	sans_font: Font,
 	title_text: String,
 	subtitle_text: String,
 	buttons: Array,
@@ -283,7 +418,7 @@ func _build_modal_overlay(
 	var bg := ColorRect.new()
 	bg.name = overlay_name
 	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
-	bg.color = Color(0.04, 0.06, 0.12, 0.76)
+	bg.color = Color(0.03, 0.05, 0.10, 0.78)
 	add_child(bg)
 
 	var center := CenterContainer.new()
@@ -291,20 +426,33 @@ func _build_modal_overlay(
 	bg.add_child(center)
 
 	var card := PanelContainer.new()
-	card.custom_minimum_size = Vector2(460, 0)
-	card.add_theme_stylebox_override("panel", _make_panel_style(COL_NAVY, COL_GOLD, 0.96))
+	card.custom_minimum_size = Vector2(420, 0)
+	var card_style := _make_card_style(COL_NAVY, COL_GOLD, 0.94)
+	card_style.content_margin_left = 26.0
+	card_style.content_margin_right = 26.0
+	card_style.content_margin_top = 22.0
+	card_style.content_margin_bottom = 22.0
+	card.add_theme_stylebox_override("panel", card_style)
 	center.add_child(card)
 
 	var vbox := VBoxContainer.new()
 	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
-	vbox.add_theme_constant_override("separation", 14)
+	vbox.add_theme_constant_override("separation", 12)
 	card.add_child(vbox)
+
+	var ornament := Label.new()
+	ornament.text = "—  ❄  —"
+	ornament.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	ornament.add_theme_font_override("font", serif_font)
+	ornament.add_theme_font_size_override("font_size", 14)
+	ornament.add_theme_color_override("font_color", COL_GOLD_MUTED)
+	vbox.add_child(ornament)
 
 	var title := Label.new()
 	title.text = title_text
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title.add_theme_font_override("font", serif_font)
-	title.add_theme_font_size_override("font_size", 32)
+	title.add_theme_font_size_override("font_size", 28)
 	title.add_theme_color_override("font_color", COL_GOLD)
 	vbox.add_child(title)
 
@@ -312,35 +460,38 @@ func _build_modal_overlay(
 	sub.text = subtitle_text
 	sub.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	sub.add_theme_font_size_override("font_size", 16)
-	sub.add_theme_color_override("font_color", COL_IVORY)
+	sub.add_theme_font_override("font", sans_font)
+	sub.add_theme_font_size_override("font_size", 14)
+	sub.add_theme_color_override("font_color", COL_IVORY_MUTED)
 	vbox.add_child(sub)
 
 	if include_stats:
 		_defeat_stats_label = Label.new()
 		_defeat_stats_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		_defeat_stats_label.add_theme_font_size_override("font_size", 15)
+		_defeat_stats_label.add_theme_font_override("font", sans_font)
+		_defeat_stats_label.add_theme_font_size_override("font_size", 14)
 		_defeat_stats_label.add_theme_color_override("font_color", COL_ICE)
 		vbox.add_child(_defeat_stats_label)
 
 	var btn_box := VBoxContainer.new()
 	btn_box.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	btn_box.add_theme_constant_override("separation", 10)
+	btn_box.add_theme_constant_override("separation", 8)
 	vbox.add_child(btn_box)
 
 	for b in buttons:
 		var btn := Button.new()
 		btn.text = str(b["text"])
-		btn.custom_minimum_size = Vector2(250, 44)
-		btn.add_theme_font_size_override("font_size", 17)
-		var bg_col := COL_BURGUNDY if bool(b["accent"]) else Color(0.14, 0.21, 0.34, 1.0)
-		var st := _make_panel_style(bg_col, COL_GOLD, 1.0)
-		st.content_margin_top = 8.0
-		st.content_margin_bottom = 8.0
+		btn.custom_minimum_size = Vector2(236, 40)
+		btn.add_theme_font_override("font", sans_font)
+		btn.add_theme_font_size_override("font_size", 15)
+		var bg_col := COL_BURGUNDY if bool(b["accent"]) else Color(0.11, 0.16, 0.27, 1.0)
+		var st := _make_card_style(bg_col, COL_GOLD, 0.96)
+		st.content_margin_top = 7.0
+		st.content_margin_bottom = 7.0
 		btn.add_theme_stylebox_override("normal", st)
-		var hover := _make_panel_style(bg_col.lightened(0.14), COL_GOLD, 1.0)
-		hover.content_margin_top = 8.0
-		hover.content_margin_bottom = 8.0
+		var hover := _make_card_style(bg_col.lightened(0.14), COL_GOLD, 1.0)
+		hover.content_margin_top = 7.0
+		hover.content_margin_bottom = 7.0
 		btn.add_theme_stylebox_override("hover", hover)
 		btn.add_theme_color_override("font_color", COL_IVORY)
 		var cb: Callable = b["cb"]
@@ -350,21 +501,49 @@ func _build_modal_overlay(
 	return bg
 
 
-func _make_panel_style(bg: Color, border: Color, alpha: float) -> StyleBoxFlat:
+func _make_card_style(bg: Color, border: Color, alpha: float) -> StyleBoxFlat:
 	var st := StyleBoxFlat.new()
 	st.bg_color = Color(bg.r, bg.g, bg.b, alpha)
-	st.border_color = border
-	st.set_border_width_all(2)
-	st.set_corner_radius_all(8)
-	st.content_margin_left = 16.0
-	st.content_margin_right = 16.0
-	st.content_margin_top = 10.0
-	st.content_margin_bottom = 10.0
+	st.border_color = Color(border.r, border.g, border.b, 0.72)
+	st.set_border_width_all(1)
+	st.set_corner_radius_all(6)
+	st.shadow_color = Color(0.0, 0.0, 0.0, 0.34)
+	st.shadow_size = 6
+	st.shadow_offset = Vector2(0, 2)
+	st.content_margin_left = 12.0
+	st.content_margin_right = 12.0
+	st.content_margin_top = 7.0
+	st.content_margin_bottom = 7.0
 	return st
 
 
-func _make_bar_style(col: Color) -> StyleBoxFlat:
+func _make_ribbon_style(bg: Color, border: Color, alpha: float) -> StyleBoxFlat:
+	var st := StyleBoxFlat.new()
+	st.bg_color = Color(bg.r, bg.g, bg.b, alpha)
+	st.border_color = Color(border.r, border.g, border.b, 0.68)
+	st.set_border_width_all(1)
+	st.set_corner_radius_all(14)
+	st.shadow_color = Color(0.0, 0.0, 0.0, 0.28)
+	st.shadow_size = 5
+	st.shadow_offset = Vector2(0, 2)
+	st.content_margin_left = 18.0
+	st.content_margin_right = 18.0
+	st.content_margin_top = 6.0
+	st.content_margin_bottom = 6.0
+	return st
+
+
+func _make_bar_bg_style() -> StyleBoxFlat:
+	var st := StyleBoxFlat.new()
+	st.bg_color = Color(0.045, 0.068, 0.125, 0.94)
+	st.border_color = Color(COL_GOLD.r, COL_GOLD.g, COL_GOLD.b, 0.30)
+	st.set_border_width_all(1)
+	st.set_corner_radius_all(3)
+	return st
+
+
+func _make_bar_fill_style(col: Color) -> StyleBoxFlat:
 	var st := StyleBoxFlat.new()
 	st.bg_color = col
-	st.set_corner_radius_all(4)
+	st.set_corner_radius_all(3)
 	return st
