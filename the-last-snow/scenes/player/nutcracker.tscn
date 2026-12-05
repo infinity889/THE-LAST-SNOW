@@ -1,0 +1,45 @@
+[gd_scene load_steps=6 format=3]
+
+[ext_resource type="Script" path="res://scripts/player/player_controller.gd" id="1_player_script"]
+[ext_resource type="Script" path="res://scripts/snow/snowball_controller.gd" id="2_snowball_script"]
+[ext_resource type="PackedScene" path="res://assets/models/characters/nutcracker.glb" id="3_nutcracker_model"]
+[ext_resource type="PackedScene" path="res://assets/models/characters/nutcracker_sword.glb" id="4_nutcracker_sword_model"]
+
+[sub_resource type="CapsuleShape3D" id="Shape_Nutcracker"]
+radius = 0.42
+height = 1.6
+
+[node name="Nutcracker" type="CharacterBody3D"]
+collision_layer = 2
+collision_mask = 9
+script = ExtResource("1_player_script")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.8, 0)
+shape = SubResource("Shape_Nutcracker")
+
+[node name="HeadPivot" type="Node3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.75, 0)
+
+[node name="FirstPersonCamera" type="Camera3D" parent="HeadPivot"]
+current = true
+fov = 75.0
+near = 0.08
+far = 120.0
+
+[node name="ViewmodelSword" type="Node3D" parent="HeadPivot/FirstPersonCamera"]
+visible = false
+transform = Transform3D(0.965926, -0.183013, 0.183013, 0.183013, 0.982963, 0.017037, -0.183013, 0.017037, 0.982963, 0.42, -0.34, -0.58)
+
+[node name="SwordModel" parent="HeadPivot/FirstPersonCamera/ViewmodelSword" instance=ExtResource("4_nutcracker_sword_model")]
+transform = Transform3D(2.2, 0, 0, 0, 0, 2.2, 0, -2.2, 0, 0, 0, 0)
+
+[node name="Visuals" type="Node3D" parent="."]
+visible = false
+
+[node name="NutcrackerModel" parent="Visuals" instance=ExtResource("3_nutcracker_model")]
+transform = Transform3D(1.85, 0, 0, 0, 1.85, 0, 0, 0, 1.85, 0, 0, 0)
+
+[node name="SnowballController" type="Node3D" parent="."]
+top_level = true
+script = ExtResource("2_snowball_script")
