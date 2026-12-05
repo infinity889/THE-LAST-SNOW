@@ -7,6 +7,7 @@ extends CharacterBody3D
 ## physical snowball interaction (E), cursor floor aiming (RMB), and launching (LMB).
 
 const ParlorSnowballControllerScript := preload("res://scripts/snow/parlor_snowball_controller.gd")
+const VisualPolish := preload("res://scripts/visuals/visual_polish_helper.gd")
 
 signal moved_distance(distance: float)
 signal snowball_created(initial_amount: float)
@@ -45,6 +46,9 @@ var _aim_indicator: Node3D = null
 var _aim_shaft: MeshInstance3D = null
 var _aim_head: MeshInstance3D = null
 var _aim_dots: Array[MeshInstance3D] = []
+var _contact_shadow: MeshInstance3D = null
+var _hero_ring: MeshInstance3D = null
+var _hero_fill_light: OmniLight3D = null
 var _snowball: ParlorSnowballController = null
 
 var _oneshot_active: bool = false
@@ -69,6 +73,7 @@ func _ready() -> void:
 		_weapon_socket.visible = false
 
 	_resolve_model_components()
+	_build_grounding_visuals()
 	_build_aim_indicator()
 	_connect_snowball_signals()
 	set_aim_indicator_visible(false)
@@ -215,12 +220,14 @@ func _physics_process(delta: float) -> void:
 			_visual_root.rotation.x = 0.0
 
 	if _frozen_toy_mode:
+		_update_grounding_visuals()
 		return
 
 	if not controls_enabled:
 		if not is_on_floor():
 			velocity.y -= gravity * delta
 			move_and_slide()
+		_update_grounding_visuals()
 		return
 
 	# 1. Read WASD input and transform into camera-relative XZ movement
@@ -284,8 +291,9 @@ func _physics_process(delta: float) -> void:
 	if _snowball != null:
 		_snowball.update_snowball(global_position, facing_direction, move_dir, moved, delta)
 
-	# 5. Update floor aiming preview
+	# 5. Update floor aiming preview & contact shadow height
 	_update_aim_indicator(holding)
+	_update_grounding_visuals()
 
 	# 6. Update Nutcracker locomotion / snow-push animation
 	_update_animation_state()
@@ -453,6 +461,44 @@ func _resolve_model_components() -> void:
 		if not _anim_player.animation_finished.is_connected(_on_anim_finished):
 			_anim_player.animation_finished.connect(_on_anim_finished)
 		_play_anim(&"idle", 0.0)
+	# Subtle warm rim lighting & contrast boost so the Nutcracker reads crisply on snow and wood
+	VisualPolish.polish_character_materials(_model_root, 0.68, 0.52, Color(1.18, 1.12, 1.06, 1.0))
+
+
+func _build_grounding_visuals() -> void:
+	if _contact_shadow == null:
+		_contact_shadow = VisualPolish.create_contact_shadow(0.74, 0.56, Color(0.05, 0.075, 0.15, 1.0), "NutcrackerContactShadow")
+		add_child(_contact_shadow)
+	if _hero_ring == null:
+		_hero_ring = VisualPolish.create_hero_underfoot_ring(0.72, 0.40, Color(0.95, 0.80, 0.44, 1.0))
+		_hero_ring.visible = false
+		add_child(_hero_ring)
+	if _hero_fill_light == null:
+		_hero_fill_light = OmniLight3D.new()
+		_hero_fill_light.name = "HeroReadabilityLight"
+		_hero_fill_light.position = Vector3(-0.35, 2.1, 0.45)
+		_hero_fill_light.light_color = Color(1.0, 0.94, 0.82, 1.0)
+		_hero_fill_light.light_energy = 0.62
+		_hero_fill_light.omni_range = 2.8
+		_hero_fill_light.omni_attenuation = 1.6
+		_hero_fill_light.shadow_enabled = false
+		_hero_fill_light.visible = false
+		add_child(_hero_fill_light)
+
+
+func _update_grounding_visuals() -> void:
+	var surf_y := 0.018
+	if _snow_grid != null and is_instance_valid(_snow_grid) and _snow_grid.has_method("get_snow_visual_height"):
+		var pos := global_position if is_inside_tree() else position
+		surf_y = float(_snow_grid.call("get_snow_visual_height", pos)) + 0.018
+	if _contact_shadow != null:
+		_contact_shadow.position.y = surf_y
+	var gameplay_vis := controls_enabled and not _frozen_toy_mode and not _awakening_active
+	if _hero_ring != null:
+		_hero_ring.visible = gameplay_vis
+		_hero_ring.position.y = surf_y + 0.004
+	if _hero_fill_light != null:
+		_hero_fill_light.visible = gameplay_vis
 
 
 func _step_awakening(delta: float) -> void:

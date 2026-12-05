@@ -18,6 +18,7 @@ enum EnemyState {
 
 const ANIM_RUN := &"Run"
 const ANIM_ATTACK := &"Attack"
+const VisualPolish := preload("res://scripts/visuals/visual_polish_helper.gd")
 
 signal hit_taken(enemy: Node3D, damage: float, remaining_hp: float)
 signal defeated(enemy: Node3D)
@@ -46,6 +47,7 @@ var _arena_bounds: Rect2 = Rect2(-16.5, -13.5, 33.0, 27.0)
 
 var _visual_root: Node3D = null
 var _anim_player: AnimationPlayer = null
+var _contact_shadow: MeshInstance3D = null
 
 var _facing_dir: Vector3 = Vector3.FORWARD
 var _knockback_velocity: Vector3 = Vector3.ZERO
@@ -62,6 +64,7 @@ func _ready() -> void:
 	add_to_group(&"mouse_enemies")
 	_visual_root = get_node_or_null("VisualRoot") as Node3D
 	_resolve_animation_player()
+	_build_grounding_visuals()
 	current_hp = max_hp
 
 
@@ -235,6 +238,7 @@ func step_ai(delta: float) -> void:
 			global_position.y = 0.0
 	else:
 		position += Vector3(velocity.x, 0.0, velocity.z) * delta
+	_update_grounding_visuals()
 
 
 func _compute_move_velocity(delta: float) -> Vector3:
@@ -325,6 +329,8 @@ func _enter_defeated() -> void:
 	collision_mask = 0
 	if _anim_player != null:
 		_anim_player.stop()
+	if _contact_shadow != null:
+		_contact_shadow.visible = false
 	defeated.emit(self)
 
 
@@ -358,6 +364,24 @@ func _resolve_animation_player() -> void:
 		var anim := _anim_player.get_animation(ANIM_RUN)
 		if anim != null:
 			anim.loop_mode = Animation.LOOP_LINEAR
+	# Subtle cool rim lighting & contrast lift so mouse soldiers read sharply on snow and dark wood
+	VisualPolish.polish_character_materials(_visual_root, 0.48, 0.34, Color(1.08, 1.06, 1.12, 1.0))
+
+
+func _build_grounding_visuals() -> void:
+	if _contact_shadow == null:
+		_contact_shadow = VisualPolish.create_contact_shadow(0.62, 0.50, Color(0.05, 0.075, 0.15, 1.0), "MouseContactShadow")
+		add_child(_contact_shadow)
+
+
+func _update_grounding_visuals() -> void:
+	if _contact_shadow == null or state == EnemyState.DEFEATED:
+		return
+	var surf_y := 0.018
+	if _snow_grid != null and is_instance_valid(_snow_grid) and _snow_grid.has_method("get_snow_visual_height"):
+		var pos := global_position if is_inside_tree() else position
+		surf_y = float(_snow_grid.call("get_snow_visual_height", pos)) + 0.016
+	_contact_shadow.position.y = surf_y
 
 
 func _play_run_anim(speed_sc: float = 1.0) -> void:
