@@ -13,14 +13,14 @@ uniform vec2 grid_texel_size = vec2(0.01515, 0.01852);
 uniform vec4 arena_bounds = vec4(-16.5, -13.5, 33.0, 27.0); // xy = min_xz, zw = size_xz
 
 uniform float max_thickness : hint_range(0.05, 0.35) = 0.18;
-uniform float slope_normal_strength : hint_range(0.2, 5.0) = 2.85;
-uniform float drift_normal_strength : hint_range(0.0, 1.5) = 0.62;
-uniform float micro_normal_strength : hint_range(0.0, 0.5) = 0.22;
+uniform float slope_normal_strength : hint_range(0.2, 5.0) = 3.2;
+uniform float drift_normal_strength : hint_range(0.0, 1.5) = 0.88;
+uniform float micro_normal_strength : hint_range(0.0, 0.5) = 0.28;
 
-// Natural winter snow albedos (soft cool-white #E4EBF2 / #DDE8F0 with subtle neutral blue-grey hollows)
-uniform vec3 snow_crest_color : source_color = vec3(0.84, 0.875, 0.91);
-uniform vec3 snow_shadow_tint : source_color = vec3(0.64, 0.70, 0.78);
-uniform vec3 snow_edge_tint : source_color = vec3(0.76, 0.81, 0.865);
+// Natural winter snow albedos (soft winter white #E8EEF4 with sculpted cool-grey hollows)
+uniform vec3 snow_crest_color : source_color = vec3(0.86, 0.89, 0.925);
+uniform vec3 snow_shadow_tint : source_color = vec3(0.58, 0.64, 0.73);
+uniform vec3 snow_edge_tint : source_color = vec3(0.75, 0.80, 0.86);
 
 varying vec2 v_world_xz;
 varying float v_height;
@@ -152,21 +152,21 @@ void fragment() {
 	vec3 base_col = mix(snow_edge_tint, snow_crest_color, depth_t);
 	base_col = mix(base_col, snow_shadow_tint, slope_amt * 0.46 + hollow_amt * 0.30);
 
-	// Powdery micro-variation so snow never reads as flat painted plastic in first-person
-	base_col *= mix(0.955, 1.03, n_grain * 0.65 + n_fine * 0.35);
+	// Powdery micro-variation + delicate frost crystal variation so snow feels tactile up close
+	base_col *= mix(0.94, 1.035, n_grain * 0.65 + n_fine * 0.35);
 
 	// Subtle ambient grounding right where the snow shoulder meets the parquet floor
-	float edge_ao = mix(0.82, 1.0, smoothstep(0.08, 0.38, eff_cov));
+	float edge_ao = mix(0.78, 1.0, smoothstep(0.08, 0.40, eff_cov));
 	base_col *= edge_ao;
 
 	// Subtle dampened slush transition only where actively heated near the fireplace
 	float melt_damp = clamp(heat * (1.0 - depth_t * 0.50), 0.0, 0.65);
-	base_col = mix(base_col, vec3(0.68, 0.72, 0.77), melt_damp * 0.28);
+	base_col = mix(base_col, vec3(0.66, 0.70, 0.75), melt_damp * 0.28);
 
 	ALBEDO = base_col;
 	METALLIC = 0.0;
-	ROUGHNESS = clamp(mix(0.95, 0.89, n_grain) - melt_damp * 0.24, 0.64, 0.96);
-	SPECULAR = 0.14 + melt_damp * 0.12;
+	ROUGHNESS = clamp(mix(0.96, 0.88, n_grain) - melt_damp * 0.22, 0.66, 0.97);
+	SPECULAR = 0.16 + melt_damp * 0.10;
 	EMISSION = vec3(0.0);
 	ALPHA = alpha_mask;
 }

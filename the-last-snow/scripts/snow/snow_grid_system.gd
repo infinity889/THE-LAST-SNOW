@@ -31,9 +31,9 @@ signal cells_updated(indices: PackedInt32Array)
 @export var clean_floor_speed_multiplier: float = 1.0
 
 @export_group("Snow Visuals")
-@export var snow_deep_color: Color = Color(0.84, 0.875, 0.91, 1.0)
-@export var snow_thin_color: Color = Color(0.64, 0.70, 0.78, 1.0)
-@export var snow_warm_edge_color: Color = Color(0.76, 0.81, 0.865, 1.0)
+@export var snow_deep_color: Color = Color(0.86, 0.89, 0.925, 1.0)
+@export var snow_thin_color: Color = Color(0.58, 0.64, 0.73, 1.0)
+@export var snow_warm_edge_color: Color = Color(0.75, 0.80, 0.86, 1.0)
 @export var max_visual_thickness: float = 0.18
 
 var columns: int = 66
