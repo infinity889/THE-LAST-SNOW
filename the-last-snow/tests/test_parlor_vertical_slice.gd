@@ -94,15 +94,25 @@ func test_02_full_eight_scene_cinematic_timeline_and_real_snow_spread(t: RefCoun
 		ic._process(0.1)
 	t.assert_true(ic.has_finished, "intro finished naturally")
 	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.TUTORIAL, "transitioned into TUTORIAL")
-	t.assert_true(_gm.parlor.is_gameplay_mode, "foreground walls hidden in gameplay mode")
-	t.assert_false(_gm.parlor.walls_camera_occlusion.visible, "occlusion walls hidden")
-	t.assert_true(_gm.parlor.gameplay_camera.current, "orthographic GameplayCamera active")
+	t.assert_true(_gm.parlor.is_gameplay_mode, "entered active gameplay mode")
+	t.assert_true(_gm.is_first_person_view, "defaults to first-person view")
+	t.assert_true(_gm.parlor.walls_camera_occlusion.visible, "all 4 parlor walls visible in first-person view")
+	t.assert_true(_gm.player.get_first_person_camera().current, "perspective FirstPersonCamera active")
+	t.assert_true(_gm.hud.is_crosshair_visible(), "crosshair visible in first-person gameplay")
 	t.assert_true(_gm.parlor.are_tree_lights_enabled, "Christmas tree lights illuminated")
 	t.assert_true(_gm.parlor.are_castle_lights_enabled, "castle windows illuminated")
 	t.assert_true(_gm.snow_grid.get_total_snow() > 350.0, "full initial gameplay snow preserved")
 	t.assert_true(_gm.player.controls_enabled, "player controls enabled")
 	t.assert_true(_gm.hud._hud_root.visible, "HUD visible after intro")
 	t.assert_eq(_gm._enemies_container.get_child_count(), 0, "no leftover cinematic enemies in gameplay container")
+
+	# Verify V toggle switches cleanly to isometric diorama view and back
+	_gm.set_camera_view_mode(false)
+	t.assert_false(_gm.parlor.walls_camera_occlusion.visible, "foreground occlusion walls hidden in isometric mode")
+	t.assert_true(_gm.parlor.gameplay_camera.current, "orthographic GameplayCamera active in isometric mode")
+	t.assert_false(_gm.hud.is_crosshair_visible(), "crosshair hidden in isometric mode")
+	_gm.set_camera_view_mode(true)
+	t.assert_true(_gm.player.get_first_person_camera().current, "FirstPersonCamera restored on toggle back")
 
 
 func test_03_skip_intro_idempotency_and_no_snow_duplication(t: RefCounted) -> void:
@@ -272,7 +282,17 @@ func test_07_window_replenishment_fireplace_melting_tutorial_and_restart(t: RefC
 	t.assert_eq(tut.current_step, ParlorTutorialControllerScript.TutorialStep.DEFEND_CASTLE, "step 7: defend castle")
 	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.PLAYING, "entered PLAYING after tutorial")
 
-	# 4. Restart resets everything cleanly
+	# 4. First-person mouse look yaw/pitch clamping and pause crosshair toggle
+	_gm.player.apply_mouse_look(Vector2(0.0, -5000.0))
+	t.assert_true(rad_to_deg(_gm.player.get_head_pivot().rotation.x) <= 55.5, "FP pitch up clamped <= +55 deg")
+	_gm.player.apply_mouse_look(Vector2(0.0, 10000.0))
+	t.assert_true(rad_to_deg(_gm.player.get_head_pivot().rotation.x) >= -62.5, "FP pitch down clamped >= -62 deg")
+	_gm.set_paused(true)
+	t.assert_false(_gm.hud.is_crosshair_visible(), "crosshair hidden when paused")
+	_gm.set_paused(false)
+	t.assert_true(_gm.hud.is_crosshair_visible(), "crosshair restored after resume")
+
+	# 5. Restart resets everything cleanly
 	_gm.castle_health.take_damage(45.0)
 	_gm.restart_game(false)
 	t.assert_approx(_gm.castle_health.current_hp, 100.0, 0.001, "restart restores castle HP")

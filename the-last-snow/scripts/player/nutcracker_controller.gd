@@ -26,12 +26,26 @@ signal snowball_feedback(message_key: StringName)
 @export var aim_preview_length: float = 7.5
 @export var passive_preview_length: float = 3.2
 
+@export_group("First Person")
+@export var fp_eye_height: float = 1.42
+@export var fp_mouse_sensitivity: float = 0.0023
+@export var fp_pitch_min_deg: float = -62.0
+@export var fp_pitch_max_deg: float = 55.0
+@export var fp_fov_normal: float = 74.0
+@export var fp_fov_aim: float = 58.0
+
 var controls_enabled: bool = false
 var is_aiming: bool = false
+var is_first_person: bool = false
 var facing_direction: Vector3 = Vector3.FORWARD
 var aim_direction: Vector3 = Vector3.FORWARD
 
 var _gameplay_camera: Camera3D = null
+var _head_pivot: Node3D = null
+var _fp_camera: Camera3D = null
+var _fp_yaw: float = 0.0
+var _fp_pitch: float = deg_to_rad(-6.0)
+var _fp_bob_phase: float = 0.0
 var _snow_grid: Node = null
 var _projectiles_root: Node = null
 var _arena_bounds: Rect2 = Rect2(-16.5, -13.5, 33.0, 27.0)
@@ -63,10 +77,16 @@ var _last_reported_snow: float = -1.0
 
 func _ready() -> void:
 	_visual_root = get_node_or_null("VisualRoot") as Node3D
+	_head_pivot = get_node_or_null("HeadPivot") as Node3D
+	_fp_camera = get_node_or_null("HeadPivot/FirstPersonCamera") as Camera3D
 	_weapon_socket = get_node_or_null("WeaponSocket") as Node3D
 	_hold_point = get_node_or_null("SnowballHoldPoint") as Marker3D
 	_aim_indicator = get_node_or_null("AimIndicator") as Node3D
 	_snowball = get_node_or_null("SnowballController") as ParlorSnowballController
+
+	if _fp_camera != null:
+		_fp_camera.fov = fp_fov_normal
+		_fp_camera.current = false
 
 	if _weapon_socket != null:
 		# Nutcracker starts without a sword; hands remain free for snowball mechanics
@@ -95,6 +115,61 @@ func setup(
 
 func get_snowball_controller() -> ParlorSnowballController:
 	return _snowball
+
+
+func get_first_person_camera() -> Camera3D:
+	return _fp_camera
+
+
+func get_head_pivot() -> Node3D:
+	return _head_pivot
+
+
+func set_first_person_mode(enabled: bool) -> void:
+	is_first_person = enabled
+	if _visual_root != null:
+		_visual_root.visible = not enabled
+	if _snowball != null and _snowball.has_method("set_first_person_hold"):
+		_snowball.set_first_person_hold(enabled)
+	if enabled:
+		_fp_yaw = atan2(-facing_direction.x, -facing_direction.z)
+		_fp_pitch = clampf(_fp_pitch, deg_to_rad(fp_pitch_min_deg), deg_to_rad(fp_pitch_max_deg))
+		_apply_fp_camera_orientation()
+		if _fp_camera != null:
+			_fp_camera.fov = fp_fov_normal
+			_fp_camera.current = true
+		if _gameplay_camera != null:
+			_gameplay_camera.current = false
+	else:
+		if _fp_camera != null:
+			_fp_camera.current = false
+		if _gameplay_camera != null:
+			_gameplay_camera.current = true
+	_update_grounding_visuals()
+
+
+func apply_mouse_look(delta_px: Vector2) -> void:
+	_fp_yaw -= delta_px.x * fp_mouse_sensitivity
+	_fp_pitch = clampf(
+		_fp_pitch - delta_px.y * fp_mouse_sensitivity,
+		deg_to_rad(fp_pitch_min_deg),
+		deg_to_rad(fp_pitch_max_deg)
+	)
+	facing_direction = get_fp_forward_direction()
+	aim_direction = facing_direction
+	_apply_fp_camera_orientation()
+
+
+func get_fp_forward_direction() -> Vector3:
+	var fwd := Vector3(-sin(_fp_yaw), 0.0, -cos(_fp_yaw))
+	return fwd.normalized() if fwd.length_squared() > 0.0001 else Vector3.FORWARD
+
+
+func _apply_fp_camera_orientation() -> void:
+	if _head_pivot != null:
+		_head_pivot.rotation = Vector3(_fp_pitch, _fp_yaw, 0.0)
+	if _visual_root != null:
+		_visual_root.rotation.y = _fp_yaw
 
 
 func get_animation_player() -> AnimationPlayer:
@@ -189,8 +264,9 @@ func place_at(world_pos: Vector3, face_dir: Vector3 = Vector3.FORWARD) -> void:
 	var flat_dir := Vector3(face_dir.x, 0.0, face_dir.z)
 	facing_direction = flat_dir.normalized() if flat_dir.length_squared() > 0.001 else Vector3.FORWARD
 	aim_direction = facing_direction
-	if _visual_root != null:
-		_visual_root.rotation.y = atan2(-facing_direction.x, -facing_direction.z)
+	_fp_yaw = atan2(-facing_direction.x, -facing_direction.z)
+	_fp_pitch = deg_to_rad(-6.0)
+	_apply_fp_camera_orientation()
 
 
 func reset_for_gameplay(spawn_pos: Vector3, face_dir: Vector3 = Vector3(0.0, 0.0, 1.0)) -> void:
@@ -232,7 +308,7 @@ func _physics_process(delta: float) -> void:
 
 	# 1. Read WASD input and transform into camera-relative XZ movement
 	var input_2d := Input.get_vector(&"move_left", &"move_right", &"move_up", &"move_down")
-	var move_dir := _camera_relative_dir(input_2d)
+	var move_dir := _fp_relative_dir(input_2d) if is_first_person else _camera_relative_dir(input_2d)
 	var max_speed := get_current_move_speed()
 	var target_vel := move_dir * max_speed
 
@@ -263,29 +339,34 @@ func _physics_process(delta: float) -> void:
 	if moved > 0.001:
 		moved_distance.emit(moved)
 
-	# 2. Aiming (RMB hold) & cursor direction on floor XZ
+	# 2. Aiming (RMB hold) & direction
 	var holding := is_holding_snowball()
 	is_aiming = holding and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
 
-	var cursor_dir := get_cursor_aim_direction()
-	if cursor_dir.length_squared() > 0.001:
-		aim_direction = cursor_dir
+	if is_first_person:
+		facing_direction = get_fp_forward_direction()
+		aim_direction = facing_direction
+		_step_fp_camera_feel(moved, delta)
+	else:
+		var cursor_dir := get_cursor_aim_direction()
+		if cursor_dir.length_squared() > 0.001:
+			aim_direction = cursor_dir
 
-	# 3. Rotate Nutcracker smoothly toward aim direction (when aiming) or movement direction
-	var desired_face := facing_direction
-	if is_aiming:
-		desired_face = aim_direction
-	elif move_dir.length_squared() > 0.01:
-		desired_face = move_dir
+		# 3. Rotate Nutcracker smoothly toward aim direction (when aiming) or movement direction
+		var desired_face := facing_direction
+		if is_aiming:
+			desired_face = aim_direction
+		elif move_dir.length_squared() > 0.01:
+			desired_face = move_dir
 
-	if desired_face.length_squared() > 0.001:
-		facing_direction = facing_direction.slerp(desired_face.normalized(), clampf(rotation_speed * delta, 0.0, 1.0))
-		facing_direction.y = 0.0
-		if facing_direction.length_squared() > 0.0001:
-			facing_direction = facing_direction.normalized()
-		if _visual_root != null:
-			var target_yaw := atan2(-facing_direction.x, -facing_direction.z)
-			_visual_root.rotation.y = lerp_angle(_visual_root.rotation.y, target_yaw, clampf(rotation_speed * delta, 0.0, 1.0))
+		if desired_face.length_squared() > 0.001:
+			facing_direction = facing_direction.slerp(desired_face.normalized(), clampf(rotation_speed * delta, 0.0, 1.0))
+			facing_direction.y = 0.0
+			if facing_direction.length_squared() > 0.0001:
+				facing_direction = facing_direction.normalized()
+			if _visual_root != null:
+				var target_yaw := atan2(-facing_direction.x, -facing_direction.z)
+				_visual_root.rotation.y = lerp_angle(_visual_root.rotation.y, target_yaw, clampf(rotation_speed * delta, 0.0, 1.0))
 
 	# 4. Update physical held/idle snowball
 	if _snowball != null:
@@ -303,12 +384,22 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not controls_enabled:
 		return
 
+	if is_first_person and event is InputEventMouseMotion:
+		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED:
+			apply_mouse_look((event as InputEventMouseMotion).relative)
+			get_viewport().set_input_as_handled()
+		return
+
 	if event.is_action_pressed(&"snowball_toggle"):
 		try_toggle_snowball()
 		get_viewport().set_input_as_handled()
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
+			if is_first_person and DisplayServer.get_name() != "headless" and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
+				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+				get_viewport().set_input_as_handled()
+				return
 			if is_holding_snowball():
 				try_launch_snowball()
 				get_viewport().set_input_as_handled()
@@ -330,8 +421,11 @@ func try_launch_snowball(direction_override: Vector3 = Vector3.ZERO) -> Snowball
 		return null
 	var launch_dir := direction_override
 	if launch_dir.length_squared() < 0.001:
-		var cursor_dir := get_cursor_aim_direction()
-		launch_dir = cursor_dir if cursor_dir.length_squared() > 0.001 else facing_direction
+		if is_first_person:
+			launch_dir = get_fp_forward_direction()
+		else:
+			var cursor_dir := get_cursor_aim_direction()
+			launch_dir = cursor_dir if cursor_dir.length_squared() > 0.001 else facing_direction
 	launch_dir.y = 0.0
 	if launch_dir.length_squared() < 0.001:
 		launch_dir = Vector3.FORWARD
@@ -340,7 +434,7 @@ func try_launch_snowball(direction_override: Vector3 = Vector3.ZERO) -> Snowball
 	# Snap facing toward launch direction so throw looks crisp
 	facing_direction = launch_dir
 	aim_direction = launch_dir
-	if _visual_root != null:
+	if not is_first_person and _visual_root != null:
 		_visual_root.rotation.y = atan2(-facing_direction.x, -facing_direction.z)
 
 	var proj := _snowball.launch(global_position, launch_dir)
@@ -373,6 +467,32 @@ func get_cursor_aim_direction() -> Vector3:
 	if to_cursor.length_squared() < 0.04:
 		return facing_direction
 	return to_cursor.normalized()
+
+
+func _fp_relative_dir(input_2d: Vector2) -> Vector3:
+	if input_2d.length_squared() <= 0.0001:
+		return Vector3.ZERO
+	var fwd := get_fp_forward_direction()
+	var right := Vector3(-fwd.z, 0.0, fwd.x)
+	# Input.get_vector returns y = -1 for W (move_up), +1 for S (move_down)
+	var world_dir := right * input_2d.x - fwd * input_2d.y
+	world_dir.y = 0.0
+	return world_dir.normalized() if world_dir.length_squared() > 0.001 else Vector3.ZERO
+
+
+func _step_fp_camera_feel(moved: float, delta: float) -> void:
+	if _head_pivot != null:
+		var speed_frac := clampf(Vector2(velocity.x, velocity.z).length() / maxf(1.0, base_move_speed), 0.0, 1.0)
+		if moved > 0.002:
+			_fp_bob_phase += delta * lerpf(6.5, 10.5, speed_frac)
+		else:
+			_fp_bob_phase = lerpf(_fp_bob_phase, 0.0, clampf(delta * 6.0, 0.0, 1.0))
+		var bob_y := sin(_fp_bob_phase) * 0.032 * speed_frac
+		var bob_x := cos(_fp_bob_phase * 0.5) * 0.016 * speed_frac
+		_head_pivot.position = Vector3(bob_x, fp_eye_height + bob_y, 0.0)
+	if _fp_camera != null:
+		var target_fov := fp_fov_aim if is_aiming else fp_fov_normal
+		_fp_camera.fov = lerpf(_fp_camera.fov, target_fov, clampf(delta * 9.0, 0.0, 1.0))
 
 
 func _camera_relative_dir(input_2d: Vector2) -> Vector3:
@@ -461,29 +581,18 @@ func _resolve_model_components() -> void:
 		if not _anim_player.animation_finished.is_connected(_on_anim_finished):
 			_anim_player.animation_finished.connect(_on_anim_finished)
 		_play_anim(&"idle", 0.0)
-	# Subtle warm rim lighting & contrast boost so the Nutcracker reads crisply on snow and wood
-	VisualPolish.polish_character_materials(_model_root, 0.68, 0.52, Color(1.18, 1.12, 1.06, 1.0))
+	# Subtle warm rim lighting so the Nutcracker reads crisply on snow and wood without looking artificially lit
+	VisualPolish.polish_character_materials(_model_root, 0.38, 0.36, Color(1.06, 1.04, 1.02, 1.0))
 
 
 func _build_grounding_visuals() -> void:
 	if _contact_shadow == null:
-		_contact_shadow = VisualPolish.create_contact_shadow(0.74, 0.56, Color(0.05, 0.075, 0.15, 1.0), "NutcrackerContactShadow")
+		_contact_shadow = VisualPolish.create_contact_shadow(0.76, 0.56, Color(0.045, 0.045, 0.065, 1.0), "NutcrackerContactShadow")
 		add_child(_contact_shadow)
 	if _hero_ring == null:
-		_hero_ring = VisualPolish.create_hero_underfoot_ring(0.72, 0.40, Color(0.95, 0.80, 0.44, 1.0))
+		_hero_ring = VisualPolish.create_hero_underfoot_ring(0.72, 0.34, Color(0.95, 0.80, 0.44, 1.0))
 		_hero_ring.visible = false
 		add_child(_hero_ring)
-	if _hero_fill_light == null:
-		_hero_fill_light = OmniLight3D.new()
-		_hero_fill_light.name = "HeroReadabilityLight"
-		_hero_fill_light.position = Vector3(-0.35, 2.1, 0.45)
-		_hero_fill_light.light_color = Color(1.0, 0.94, 0.82, 1.0)
-		_hero_fill_light.light_energy = 0.62
-		_hero_fill_light.omni_range = 2.8
-		_hero_fill_light.omni_attenuation = 1.6
-		_hero_fill_light.shadow_enabled = false
-		_hero_fill_light.visible = false
-		add_child(_hero_fill_light)
 
 
 func _update_grounding_visuals() -> void:
@@ -493,12 +602,14 @@ func _update_grounding_visuals() -> void:
 		surf_y = float(_snow_grid.call("get_snow_visual_height", pos)) + 0.018
 	if _contact_shadow != null:
 		_contact_shadow.position.y = surf_y
-	var gameplay_vis := controls_enabled and not _frozen_toy_mode and not _awakening_active
+	var gameplay_vis := controls_enabled and not _frozen_toy_mode and not _awakening_active and not is_first_person
 	if _hero_ring != null:
 		_hero_ring.visible = gameplay_vis
 		_hero_ring.position.y = surf_y + 0.004
 	if _hero_fill_light != null:
 		_hero_fill_light.visible = gameplay_vis
+	if _contact_shadow != null:
+		_contact_shadow.visible = not is_first_person
 
 
 func _step_awakening(delta: float) -> void:
@@ -623,7 +734,7 @@ func set_aim_indicator_visible(vis: bool) -> void:
 func _update_aim_indicator(holding: bool) -> void:
 	if _aim_indicator == null:
 		return
-	if not holding or not controls_enabled:
+	if not holding or not controls_enabled or (is_first_person and not is_aiming):
 		_aim_indicator.visible = false
 		return
 

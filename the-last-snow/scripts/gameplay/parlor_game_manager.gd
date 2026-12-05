@@ -31,10 +31,12 @@ signal enemy_spawned(enemy: Node3D)
 signal enemy_defeated(total_defeated: int)
 
 @export var auto_start_on_ready: bool = true
+@export var default_first_person_view: bool = true
 @export var max_active_enemies: int = 8
 @export var reinforcement_interval: float = 6.5
 
 var current_state: GameState = GameState.INTRO
+var is_first_person_view: bool = true
 var total_defeated_enemies: int = 0
 
 var parlor: RoomEnvironment = null
@@ -239,6 +241,7 @@ func start_new_game_with_intro() -> void:
 	hud.update_snowball(0.0, 100.0, 1.0, false)
 
 	_set_state(GameState.INTRO)
+	_sync_mouse_capture()
 	intro_controller.start_intro()
 
 
@@ -277,6 +280,7 @@ func set_paused(paused: bool) -> void:
 		_set_state(GameState.PAUSED)
 		player.set_controls_enabled(false)
 		hud.set_pause_visible(true)
+		_sync_mouse_capture()
 		if is_inside_tree():
 			get_tree().paused = true
 	else:
@@ -287,6 +291,36 @@ func set_paused(paused: bool) -> void:
 		hud.set_pause_visible(false)
 		_set_state(_state_before_pause)
 		player.set_controls_enabled(true)
+		_sync_mouse_capture()
+
+
+func set_camera_view_mode(first_person: bool, announce: bool = false) -> void:
+	is_first_person_view = first_person
+	if parlor != null:
+		if first_person:
+			parlor.set_first_person_environment()
+		else:
+			parlor.set_gameplay_mode(true)
+			parlor.reset_gameplay_camera()
+	if player != null:
+		player.set_first_person_mode(first_person)
+	if hud != null:
+		hud.set_first_person_mode(first_person)
+		if announce:
+			hud.show_toast(
+				"Вид от первого лица (V — переключить)" if first_person else "Изометрический вид (V — переключить)",
+				2.0
+			)
+	_sync_mouse_capture()
+
+
+func _sync_mouse_capture() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	if is_gameplay_active() and is_first_person_view:
+		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+	else:
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -301,13 +335,16 @@ func _unhandled_input(event: InputEvent) -> void:
 			elif is_gameplay_active():
 				set_paused(true)
 				get_viewport().set_input_as_handled()
+		elif ke.pressed and not ke.echo and ke.keycode == KEY_V and is_gameplay_active():
+			set_camera_view_mode(not is_first_person_view, true)
+			get_viewport().set_input_as_handled()
 
 
 func _process(delta: float) -> void:
 	if not _initialized or not is_gameplay_active():
 		return
 
-	if parlor != null and player != null and parlor.has_method("update_gameplay_camera_follow"):
+	if not is_first_person_view and parlor != null and player != null and parlor.has_method("update_gameplay_camera_follow"):
 		parlor.update_gameplay_camera_follow(player.global_position, delta)
 
 	# Process staggered enemy spawns (from tutorial test group)
@@ -357,8 +394,7 @@ func spawn_mouse_soldier(route_name: String, tutorial_mode: bool = false) -> Mou
 
 func _on_intro_finished(_was_skipped: bool) -> void:
 	_set_state(GameState.TUTORIAL)
-	if parlor != null and parlor.has_method("reset_gameplay_camera"):
-		parlor.reset_gameplay_camera()
+	set_camera_view_mode(default_first_person_view, false)
 	player.set_controls_enabled(true)
 	hud.set_hud_visible(true)
 	hud.set_pause_visible(false)
@@ -404,6 +440,7 @@ func _on_castle_destroyed() -> void:
 	fireplace_heat.set_melting_active(false)
 	hud.set_pause_visible(false)
 	hud.set_defeat_visible(true, total_defeated_enemies)
+	_sync_mouse_capture()
 	audio.play_sfx(&"defeat")
 
 

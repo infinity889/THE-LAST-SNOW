@@ -54,6 +54,7 @@ var _roll_particles: CPUParticles3D = null
 var _collect_timer: float = 0.0
 var _moved_accum: float = 0.0
 var _last_ball_pos: Vector3 = Vector3.ZERO
+var _first_person_hold: bool = false
 
 
 static func compute_speed_multiplier(amount: float, factor: float = 0.014, min_mult: float = 0.35) -> float:
@@ -296,9 +297,15 @@ func apply_heat_melt(amount: float) -> float:
 	return lost
 
 
+func set_first_person_hold(enabled: bool) -> void:
+	_first_person_hold = enabled
+
+
 func _compute_validated_hold_pos(player_pos: Vector3, dir: Vector3) -> Vector3:
 	var r := get_current_radius()
-	var desired_dist := 0.72 + r
+	var base_dist := 1.22 if _first_person_hold else 0.72
+	var min_safe := 0.85 if _first_person_hold else 0.45
+	var desired_dist := base_dist + r
 	var origin := Vector3(player_pos.x, 0.0, player_pos.z)
 	var target := origin + dir * desired_dist
 
@@ -314,7 +321,7 @@ func _compute_validated_hold_pos(player_pos: Vector3, dir: Vector3) -> Vector3:
 			if not hit.is_empty():
 				var hp: Vector3 = hit["position"]
 				var hit_dist := Vector2(hp.x - origin.x, hp.z - origin.z).length()
-				var safe_dist := clampf(hit_dist - r * 0.78, 0.45, desired_dist)
+				var safe_dist := clampf(hit_dist - r * 0.78, min_safe, desired_dist)
 				target = origin + dir * safe_dist
 
 	# Clamp inside interior arena bounds

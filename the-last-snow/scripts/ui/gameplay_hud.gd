@@ -41,6 +41,10 @@ var _speed_fill_style: StyleBoxFlat = null
 
 var _hints_panel: PanelContainer = null
 var _hints_label: Label = null
+var _crosshair_root: Control = null
+var _crosshair_parts: Array[ColorRect] = []
+var _is_first_person_hud: bool = true
+var _is_holding_snowball_hud: bool = false
 
 var _pause_overlay: ColorRect = null
 var _defeat_overlay: ColorRect = null
@@ -92,11 +96,32 @@ func _process(delta: float) -> void:
 func set_hud_visible(vis: bool) -> void:
 	if _hud_root != null:
 		_hud_root.visible = vis
+	_sync_crosshair_visibility()
+
+
+func set_first_person_mode(enabled: bool) -> void:
+	_is_first_person_hud = enabled
+	_sync_crosshair_visibility()
+	_refresh_hints_text()
+
+
+func is_crosshair_visible() -> bool:
+	return _crosshair_root != null and _crosshair_root.visible
+
+
+func _sync_crosshair_visibility() -> void:
+	if _crosshair_root == null:
+		return
+	var hud_on := _hud_root != null and _hud_root.visible
+	var pause_on := _pause_overlay != null and _pause_overlay.visible
+	var defeat_on := _defeat_overlay != null and _defeat_overlay.visible
+	_crosshair_root.visible = hud_on and _is_first_person_hud and not pause_on and not defeat_on
 
 
 func set_pause_visible(vis: bool) -> void:
 	if _pause_overlay != null:
 		_pause_overlay.visible = vis
+	_sync_crosshair_visibility()
 
 
 func set_defeat_visible(vis: bool, defeated_count: int = 0) -> void:
@@ -104,6 +129,7 @@ func set_defeat_visible(vis: bool, defeated_count: int = 0) -> void:
 		_defeat_overlay.visible = vis
 	if vis and _defeat_stats_label != null:
 		_defeat_stats_label.text = "Остановлено мышей-солдат: %d" % defeated_count
+	_sync_crosshair_visibility()
 
 
 func update_castle_health(current: float, maximum: float) -> void:
@@ -144,11 +170,30 @@ func update_snowball(snow_amount: float, max_snow: float, speed_multiplier: floa
 			_speed_fill_style.bg_color = spd_col
 	if _speed_bar != null:
 		_speed_bar.value = float(pct)
-	if _hints_label != null:
-		if is_holding:
-			_hints_label.text = "E  Отпустить   ·   ПКМ  Прицел   ·   ЛКМ  Запустить   ·   ESC  Пауза"
+	_is_holding_snowball_hud = is_holding
+	_refresh_hints_text()
+	_sync_crosshair_tint()
+
+
+func _refresh_hints_text() -> void:
+	if _hints_label == null:
+		return
+	if _is_first_person_hud:
+		if _is_holding_snowball_hud:
+			_hints_label.text = "E  Отпустить   ·   ПКМ  Фокус   ·   ЛКМ  Запустить   ·   V  Камера   ·   ESC  Пауза"
 		else:
-			_hints_label.text = "WASD  Движение   ·   E  Создать / Взять ком   ·   ESC  Пауза"
+			_hints_label.text = "WASD  Движение   ·   Мышь  Обзор   ·   E  Ком   ·   V  Камера   ·   ESC  Пауза"
+	else:
+		if _is_holding_snowball_hud:
+			_hints_label.text = "E  Отпустить   ·   ПКМ  Прицел   ·   ЛКМ  Запустить   ·   V  Камера   ·   ESC  Пауза"
+		else:
+			_hints_label.text = "WASD  Движение   ·   E  Создать / Взять ком   ·   V  Камера   ·   ESC  Пауза"
+
+
+func _sync_crosshair_tint() -> void:
+	var tint := COL_ICE if _is_holding_snowball_hud else COL_GOLD
+	for rect in _crosshair_parts:
+		rect.color = Color(tint.r, tint.g, tint.b, 0.90)
 
 
 func show_toast(text: String, duration: float = 2.4) -> void:
@@ -375,6 +420,44 @@ func _build_ui() -> void:
 	_hints_label.add_theme_font_size_override("font_size", 12)
 	_hints_label.add_theme_color_override("font_color", COL_IVORY_MUTED)
 	_hints_panel.add_child(_hints_label)
+
+	# =========================================================================
+	# CENTER: Refined Victorian First-Person Crosshair
+	# =========================================================================
+	_crosshair_root = Control.new()
+	_crosshair_root.name = "FirstPersonCrosshair"
+	_crosshair_root.set_anchors_preset(Control.PRESET_CENTER)
+	_crosshair_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_crosshair_root.visible = false
+	_hud_root.add_child(_crosshair_root)
+
+	_crosshair_parts.clear()
+	var tick_specs: Array[Array] = [
+		[-1.5, -1.5, 3.0, 3.0],   # center dot
+		[-11.0, -1.0, 6.0, 2.0],  # left tick
+		[5.0, -1.0, 6.0, 2.0],    # right tick
+		[-1.0, -11.0, 2.0, 6.0],  # top tick
+		[-1.0, 5.0, 2.0, 6.0],    # bottom tick
+	]
+	for spec in tick_specs:
+		var shadow_r := ColorRect.new()
+		shadow_r.color = Color(0.03, 0.05, 0.10, 0.65)
+		shadow_r.offset_left = float(spec[0]) - 1.0
+		shadow_r.offset_top = float(spec[1]) - 1.0
+		shadow_r.offset_right = float(spec[0]) + float(spec[2]) + 1.0
+		shadow_r.offset_bottom = float(spec[1]) + float(spec[3]) + 1.0
+		shadow_r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_crosshair_root.add_child(shadow_r)
+
+		var fg := ColorRect.new()
+		fg.color = Color(COL_GOLD.r, COL_GOLD.g, COL_GOLD.b, 0.90)
+		fg.offset_left = float(spec[0])
+		fg.offset_top = float(spec[1])
+		fg.offset_right = float(spec[0]) + float(spec[2])
+		fg.offset_bottom = float(spec[1]) + float(spec[3])
+		fg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_crosshair_root.add_child(fg)
+		_crosshair_parts.append(fg)
 
 	# =========================================================================
 	# PAUSE & DEFEAT OVERLAYS (Refined Victorian Christmas Card)
