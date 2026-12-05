@@ -1,0 +1,25 @@
+[gd_scene load_steps=4 format=3]
+
+[ext_resource type="Script" path="res://scripts/debug/environment_test.gd" id="1_env_test"]
+[ext_resource type="PackedScene" path="res://scenes/levels/christmas_parlor.tscn" id="2_parlor"]
+[ext_resource type="PackedScene" path="res://scenes/debug/environment_test_player.tscn" id="3_test_player"]
+
+[node name="EnvironmentTest" type="Node3D"]
+script = ExtResource("1_env_test")
+
+[node name="ChristmasParlor" parent="." instance=ExtResource("2_parlor")]
+
+[node name="EnvironmentTestPlayer" parent="." instance=ExtResource("3_test_player")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.05, 3.2)
+
+[node name="DebugHUD" type="CanvasLayer" parent="."]
+
+[node name="Panel" type="PanelContainer" parent="DebugHUD"]
+offset_left = 12.0
+offset_top = 12.0
+offset_right = 670.0
+offset_bottom = 112.0
+
+[node name="StatusLabel" type="Label" parent="DebugHUD/Panel"]
+layout_mode = 2
+text = "Environment Debug HUD"
