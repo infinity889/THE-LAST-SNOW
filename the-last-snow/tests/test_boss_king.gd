@@ -249,3 +249,24 @@ func test_04_boss_encounter_intro_slipper_sword_victory_and_clean_reset(t: RefCo
 
 	_tree.root.remove_child(game)
 	game.free()
+
+
+func test_05_mouse_king_uses_rat_king_animated_model_and_animations(t: RefCounted) -> void:
+	var boss_scene: PackedScene = load("res://scenes/enemies/mouse_king.tscn")
+	t.assert_not_null(boss_scene, "mouse_king.tscn loads")
+	if boss_scene == null:
+		return
+
+	var boss: Node3D = boss_scene.instantiate()
+	_tree.root.add_child(boss)
+
+	var model: Node = boss.get_node_or_null("Visuals/RatKingModel")
+	t.assert_not_null(model, "mouse_king.tscn contains Visuals/RatKingModel")
+	var anims: PackedStringArray = boss.call("get_available_animations")
+	t.assert_true(anims.has("Walk"), "MouseKing has Walk animation")
+	t.assert_true(anims.has("Ram"), "MouseKing has Ram animation")
+	t.assert_true(anims.has("SwordSlash"), "MouseKing has SwordSlash animation")
+	t.assert_true(anims.has("RageRoar"), "MouseKing has RageRoar animation")
+
+	_tree.root.remove_child(boss)
+	boss.free()

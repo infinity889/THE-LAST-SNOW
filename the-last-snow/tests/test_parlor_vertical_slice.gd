@@ -33,8 +33,8 @@ func after_each() -> void:
 func test_01_project_settings_and_pre_cinematic_intro_state(t: RefCounted) -> void:
 	t.assert_eq(
 		ProjectSettings.get_setting("application/run/main_scene", ""),
-		"res://scenes/levels/christmas_parlor.tscn",
-		"main_scene must point to christmas_parlor.tscn"
+		"res://menu/main_menu.tscn",
+		"main_scene must point to res://menu/main_menu.tscn"
 	)
 	t.assert_eq(
 		ProjectSettings.get_setting("rendering/renderer/rendering_method", ""),
@@ -104,7 +104,12 @@ func test_02_full_eight_scene_cinematic_timeline_and_real_snow_spread(t: RefCoun
 	t.assert_true(_gm.snow_grid.get_total_snow() > 350.0, "full initial gameplay snow preserved")
 	t.assert_true(_gm.player.controls_enabled, "player controls enabled")
 	t.assert_true(_gm.hud._hud_root.visible, "HUD visible after intro")
-	t.assert_eq(_gm._enemies_container.get_child_count(), 0, "no leftover cinematic enemies in gameplay container")
+	t.assert_eq(_gm._enemies_container.get_child_count(), 1, "scout mouse from Scene 7 seamlessly continues marching toward castle")
+	var scout := _gm._enemies_container.get_child(0) as MouseSoldierController
+	t.assert_not_null(scout, "handed-off scout is an active MouseSoldierController")
+	if scout != null:
+		t.assert_eq(scout.state, MouseSoldierController.EnemyState.MOVE, "scout mouse immediately runs toward the castle")
+		t.assert_true(scout.is_in_group(&"mouse_enemies"), "scout mouse is targetable in mouse_enemies group")
 
 	# Verify V toggle switches cleanly to isometric diorama view and back
 	_gm.set_camera_view_mode(false)
@@ -134,69 +139,67 @@ func test_03_skip_intro_idempotency_and_no_snow_duplication(t: RefCounted) -> vo
 	t.assert_approx(_gm.snow_grid.get_total_snow(), snow_after_first, 0.001, "second finish_intro must not duplicate snow")
 
 
-func test_04_snowball_creation_rolling_conservation_size_and_slowdown(t: RefCounted) -> void:
+func test_04_handheld_snowball_pickup_stack_conservation_and_fp_hands(t: RefCounted) -> void:
 	_gm.initialize_and_start(false)
 	var sb := _gm.player.get_snowball_controller()
 
-	# Verify exact slowdown formula from prompt section 20
-	t.assert_approx(ParlorSnowballControllerScript.compute_speed_multiplier(0.0), 1.0, 0.001, "0 snow = 100%")
-	t.assert_approx(ParlorSnowballControllerScript.compute_speed_multiplier(25.0), 1.0 / 1.35, 0.005, "25 snow ~74%")
-	t.assert_approx(ParlorSnowballControllerScript.compute_speed_multiplier(50.0), 1.0 / 1.70, 0.005, "50 snow ~59%")
-	t.assert_approx(ParlorSnowballControllerScript.compute_speed_multiplier(75.0), 1.0 / 2.05, 0.005, "75 snow ~49%")
-	t.assert_approx(ParlorSnowballControllerScript.compute_speed_multiplier(100.0), 1.0 / 2.40, 0.005, "100 snow ~42%")
+	# Verify nimble handheld speed multiplier across 0..5 snowballs
+	t.assert_approx(ParlorSnowballControllerScript.compute_speed_multiplier(0), 1.0, 0.001, "0 snowballs = 100% speed")
+	t.assert_true(ParlorSnowballControllerScript.compute_speed_multiplier(5) >= 0.85, "full hands keep nimble movement speed")
 
-	# Move player onto snowy RouteC drift and create snowball
+	# Move player onto snowy RouteC drift and scoop snow into hands
 	var drift_pos := Vector3(0.0, 0.0, 5.2)
 	_gm.player.place_at(drift_pos, Vector3(0.0, 0.0, 1.0))
 	var floor_before := _gm.snow_grid.get_total_snow()
-	var created := _gm.player.try_toggle_snowball()
-	t.assert_true(created, "E creates snowball near snow")
+
+	var picked_1 := _gm.player.try_toggle_snowball()
+	t.assert_true(picked_1, "E scoops a hand-sized snowball from nearby snow")
 	t.assert_true(sb.is_holding(), "snowball enters HOLDING state")
-	var initial_mass := sb.get_held_snow_amount()
-	t.assert_true(initial_mass > 0.5, "snowball collected initial snow")
-	t.assert_approx(_gm.snow_grid.get_total_snow() + initial_mass, floor_before, 0.05, "exact 1:1 snow conservation on create")
+	t.assert_eq(sb.get_snowball_count(), 1, "1 snowball held in hands")
+	t.assert_true(sb.get_current_radius() <= 0.20, "held snowball fits compactly in hands")
+	t.assert_approx(_gm.snow_grid.get_total_snow() + sb.get_held_snow_amount(), floor_before, 0.05, "exact 1:1 snow conservation on pickup")
 
-	# Standing still must NOT collect additional snow
-	var standing_collected := sb.update_snowball(drift_pos, Vector3(0.0, 0.0, 1.0), Vector3.ZERO, 0.0, 0.25)
-	t.assert_approx(standing_collected, 0.0, 0.0001, "standing still collects zero snow")
+	# First-person hands viewmodel shows active right-hand snowball
+	var hands := _gm.player.get_fp_hands_root()
+	t.assert_not_null(hands, "FirstPersonHands viewmodel exists")
+	t.assert_true(hands.visible, "FirstPersonHands visible when holding snowballs in FP")
 
-	# Rolling across snow grows snowball, shrinks floor snow 1:1, increases radius, slows player
-	var r_small := sb.get_current_radius()
-	var speed_before := _gm.player.get_current_move_speed()
-	var roll_pos := drift_pos
-	for step_i in range(18):
-		roll_pos += Vector3(0.0, 0.0, 0.25)
-		sb.update_snowball(roll_pos, Vector3(0.0, 0.0, 1.0), Vector3(0.0, 0.0, 1.0), 0.25, 0.1)
+	# Walking around must NOT roll/collect snow from the floor automatically
+	var mass_before_walk := sb.get_held_snow_amount()
+	var walk_collected := sb.update_snowball(drift_pos + Vector3(0.0, 0.0, 1.0), Vector3(0.0, 0.0, 1.0), Vector3(0.0, 0.0, 1.0), 1.0, 0.25)
+	t.assert_approx(walk_collected, 0.0, 0.0001, "walking no longer rolls/collects snow off the floor")
+	t.assert_approx(sb.get_held_snow_amount(), mass_before_walk, 0.0001, "held snow unchanged while walking")
 
-	var mass_after := sb.get_held_snow_amount()
-	t.assert_true(mass_after > initial_mass + 5.0, "rolling over snow increases snowball mass")
-	t.assert_approx(_gm.snow_grid.get_total_snow() + mass_after, floor_before, 0.1, "exact 1:1 snow conservation while rolling")
-	t.assert_true(sb.get_current_radius() > r_small, "snowball grows visually as snow increases")
-	t.assert_true(_gm.player.get_current_move_speed() < speed_before, "player becomes slower as snowball grows")
+	# Scoop additional snowballs up to max capacity (5 in hands)
+	for _i in range(4):
+		_gm.snow_grid.add_snow_in_radius(drift_pos + Vector3(0.0, 0.0, 0.9), 2.2, 12.0)
+		t.assert_true(_gm.player.try_toggle_snowball(), "can scoop additional snowballs into hands")
+	t.assert_eq(sb.get_snowball_count(), 5, "hands hold up to 5 snowballs")
+	t.assert_false(_gm.player.try_toggle_snowball(), "cannot exceed 5 snowballs in hands")
 
 
-func test_05_projectile_multi_hit_knockback_and_50_percent_recovery(t: RefCounted) -> void:
+func test_05_handheld_throw_one_shots_regular_mouse_and_returns_snow(t: RefCounted) -> void:
 	_gm.initialize_and_start(false)
 	var sb := _gm.player.get_snowball_controller()
 
-	# Spawn two Mouse Soldiers in a line along +Z
+	# Spawn regular Mouse Soldiers and verify lowered speed and one-shot HP
 	var m1 := _gm.spawn_mouse_soldier("RouteC", false)
 	var m2 := _gm.spawn_mouse_soldier("RouteC", false)
-	m1.global_position = Vector3(0.0, 0.0, 6.0)
-	m2.global_position = Vector3(0.0, 0.0, 8.2)
+	m1.global_position = Vector3(0.0, 0.0, 6.2)
+	m2.global_position = Vector3(0.0, 0.0, 9.2)
+	t.assert_true(m1.base_speed <= 1.8, "regular mouse base_speed lowered for fair gameplay")
+	t.assert_true(m1.max_hp <= 15.0, "regular mouse max_hp lowered for one-snowball defeat")
 	t.assert_true(m1.get_available_animations().has("Run"), "MouseSoldier has Run anim")
 	t.assert_true(m1.get_available_animations().has("Attack"), "MouseSoldier has Attack anim")
 
-	# Give player a heavy 50-unit snowball and launch toward +Z
+	# Give player 3 snowballs in hands and throw 1 directly at m1
 	_gm.player.place_at(Vector3(0.0, 0.0, 3.2), Vector3(0.0, 0.0, 1.0))
-	sb.snow_amount = 50.0
-	sb.state = ParlorSnowballControllerScript.SnowballState.HOLDING
-	var proj := _gm.player.try_launch_snowball(Vector3(0.0, 0.0, 1.0))
-	t.assert_not_null(proj, "snowball launches cleanly")
-	t.assert_false(sb.is_holding(), "player holding state reset after launch")
-	t.assert_approx(_gm.player.get_current_speed_multiplier(), 1.0, 0.001, "player speed restored after launch")
+	sb.set_snowballs_for_test(3, 8.0)
+	var proj := _gm.player.try_launch_snowball(Vector3(0.0, -0.1, 1.0).normalized())
+	t.assert_not_null(proj, "handheld snowball throws cleanly")
+	t.assert_eq(sb.get_snowball_count(), 2, "throwing 1 snowball leaves 2 remaining in hands")
+	t.assert_true(sb.is_holding(), "player remains holding remaining snowballs")
 
-	# Step projectile through both mice
 	var metrics := {"hits": 0, "returned": 0.0}
 	proj.enemy_hit.connect(func(_e: Node3D, _d: float, c: int, _p: Vector3) -> void: metrics["hits"] = c)
 	proj.broke_apart.connect(func(_pos: Vector3, ret: float, _obs: bool) -> void: metrics["returned"] = ret)
@@ -205,15 +208,24 @@ func test_05_projectile_multi_hit_knockback_and_50_percent_recovery(t: RefCounte
 	for _i in range(60):
 		if proj.is_finished:
 			break
-		proj.step_projectile(0.05)
+		proj.step_projectile(0.03)
 
-	t.assert_eq(int(metrics["hits"]), 2, "heavy snowball hits multiple lined-up mice")
-	t.assert_eq(proj.combo_count, 2, "projectile combo_count records both hits")
-	t.assert_eq(m1.state, MouseSoldierController.EnemyState.DEFEATED, "first mouse defeated by 75 dmg")
-	t.assert_eq(m2.state, MouseSoldierController.EnemyState.DEFEATED, "second mouse defeated by >50 dmg")
-	t.assert_true(proj.is_finished, "projectile breaks apart at end of range/obstacle")
-	t.assert_true(float(metrics["returned"]) > 0.5, "remaining snowball mass partially returns to floor")
+	t.assert_eq(int(metrics["hits"]), 1, "thrown snowball hits target mouse cleanly")
+	t.assert_eq(m1.state, MouseSoldierController.EnemyState.DEFEATED, "regular mouse defeated by a single snowball")
+	t.assert_true(proj.is_finished, "handheld snowball bursts on impact")
+	t.assert_true(float(metrics["returned"]) > 0.5, "snowball returns 50% of its snow to floor")
 	t.assert_approx(_gm.snow_grid.get_total_snow(), floor_before_scatter + float(metrics["returned"]), 0.1, "returned snow added cleanly to grid")
+
+	# Wait cooldown and throw a second snowball at m2
+	sb.update_snowball(Vector3(0.0, 0.0, 3.2), Vector3(0.0, 0.0, 1.0), Vector3.ZERO, 0.0, 0.3)
+	var proj2 := _gm.player.try_launch_snowball(Vector3(0.0, -0.05, 1.0).normalized())
+	t.assert_not_null(proj2, "can throw second snowball from stack")
+	t.assert_eq(sb.get_snowball_count(), 1, "stack decrements to 1 remaining")
+	for _i in range(60):
+		if proj2.is_finished:
+			break
+		proj2.step_projectile(0.03)
+	t.assert_eq(m2.state, MouseSoldierController.EnemyState.DEFEATED, "second regular mouse also defeated in one snowball")
 
 
 func test_06_mouse_speed_snow_vs_cleared_wood_and_castle_defeat(t: RefCounted) -> void:
@@ -254,29 +266,28 @@ func test_07_window_replenishment_fireplace_melting_tutorial_and_restart(t: RefC
 	_gm.snow_grid.add_snow_in_radius(hearth, 2.5, 18.0)
 	var snow_before_melt := _gm.snow_grid.get_snow_in_radius(hearth, 3.5)
 	var sb := _gm.player.get_snowball_controller()
-	sb.snow_amount = 30.0
-	sb.state = ParlorSnowballControllerScript.SnowballState.HOLDING
+	sb.set_snowballs_for_test(3, 10.0)
 	sb.global_position = hearth
 	var r0 := _gm.fireplace_heat.get_current_heat_radius()
 	_gm.fireplace_heat.add_fuel(0.5)
 	t.assert_true(_gm.fireplace_heat.get_current_heat_radius() > r0, "add_fuel expands fireplace heat radius")
 	_gm.fireplace_heat.step_melting(1.0)
 	t.assert_true(_gm.snow_grid.get_snow_in_radius(hearth, 3.5) < snow_before_melt, "fireplace melts ground snow")
-	t.assert_true(sb.snow_amount < 30.0, "fireplace melts held snowball in heat zone")
+	t.assert_true(sb.snow_amount < 30.0, "fireplace melts held snowballs in heat zone")
 
 	# 3. 7-step interactive tutorial progression
 	var tut := _gm.tutorial_controller
 	t.assert_eq(tut.current_step, ParlorTutorialControllerScript.TutorialStep.MOVE, "step 1: WASD")
 	tut.notify_player_moved(3.0)
 	t.assert_eq(tut.current_step, ParlorTutorialControllerScript.TutorialStep.CREATE_SNOWBALL, "step 2: press E")
-	tut.notify_snowball_created(6.0)
-	t.assert_eq(tut.current_step, ParlorTutorialControllerScript.TutorialStep.ROLL_SNOWBALL, "step 3: roll")
-	tut.notify_snowball_updated(25.0, 100.0, true)
-	t.assert_eq(tut.current_step, ParlorTutorialControllerScript.TutorialStep.SLOWDOWN_DEMO, "step 4: slowdown")
-	tut._process(3.5)
-	t.assert_eq(tut.current_step, ParlorTutorialControllerScript.TutorialStep.LAUNCH_SNOWBALL, "step 5: launch + mouse")
+	tut.notify_snowball_created(8.0)
+	t.assert_eq(tut.current_step, ParlorTutorialControllerScript.TutorialStep.ROLL_SNOWBALL, "step 3: scoop more")
+	tut.notify_snowball_updated(3.0, 5.0, true)
+	t.assert_eq(tut.current_step, ParlorTutorialControllerScript.TutorialStep.SLOWDOWN_DEMO, "step 4: hand capacity info")
+	tut._process(2.6)
+	t.assert_eq(tut.current_step, ParlorTutorialControllerScript.TutorialStep.LAUNCH_SNOWBALL, "step 5: throw + mouse")
 	t.assert_eq(_gm._enemies_container.get_child_count(), 1, "tutorial spawns 1 mouse on step 5")
-	tut.notify_snowball_launched(25.0)
+	tut.notify_snowball_launched(8.0)
 	t.assert_eq(tut.current_step, ParlorTutorialControllerScript.TutorialStep.CLEARED_PATH_TIP, "step 6: cleared path tip")
 	tut._process(4.5)
 	t.assert_eq(tut.current_step, ParlorTutorialControllerScript.TutorialStep.DEFEND_CASTLE, "step 7: defend castle")
@@ -298,3 +309,81 @@ func test_07_window_replenishment_fireplace_melting_tutorial_and_restart(t: RefC
 	t.assert_approx(_gm.castle_health.current_hp, 100.0, 0.001, "restart restores castle HP")
 	t.assert_eq(_gm._enemies_container.get_child_count(), 0, "restart clears enemies")
 	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.TUTORIAL, "restart enters clean TUTORIAL")
+
+
+func test_08_main_menu_loads_cast_audio_buses_and_wires_parlor_game_scene(t: RefCounted) -> void:
+	t.assert_true(AudioServer.get_bus_index(&"Master") != -1, "Master audio bus exists")
+	t.assert_true(AudioServer.get_bus_index(&"Music") != -1, "Music audio bus exists")
+	t.assert_true(AudioServer.get_bus_index(&"SFX") != -1, "SFX audio bus exists")
+
+	var menu_packed: PackedScene = load("res://menu/main_menu.tscn")
+	t.assert_not_null(menu_packed, "res://menu/main_menu.tscn must load")
+	if menu_packed == null:
+		return
+
+	var menu: Control = menu_packed.instantiate()
+	_tree.root.add_child(menu)
+
+	var gs: PackedScene = menu.get("game_scene")
+	t.assert_not_null(gs, "MainMenu.game_scene must be assigned")
+	if gs != null:
+		t.assert_eq(gs.resource_path, "res://scenes/levels/christmas_parlor.tscn", "MainMenu launches christmas_parlor.tscn")
+
+	var cast_arr: Array = menu.get("cast")
+	t.assert_eq(cast_arr.size(), 2, "MainMenu cast contains Nutcracker and Rat King")
+
+	var music_player: AudioStreamPlayer = menu.get("music_player")
+	t.assert_not_null(music_player, "MainMenu creates background music_player")
+	if music_player != null:
+		t.assert_eq(music_player.bus, &"Music", "MainMenu music routes through Music bus")
+		t.assert_not_null(music_player.stream, "MainMenu music stream is loaded")
+		t.assert_true(music_player.playing, "MainMenu music starts playing on entry")
+
+	var duel: Node = menu.get("duel")
+	t.assert_not_null(duel, "CastStage duel showcase is instantiated")
+	if duel != null:
+		var models: Array = duel.get("models")
+		t.assert_eq(models.size(), 2, "CastStage instantiated both Nutcracker and Rat King 3D models")
+		var players: Array = duel.get("players")
+		t.assert_eq(players.size(), 2, "CastStage resolved AnimationPlayers for both models")
+		if players.size() == 2 and players[1] != null:
+			var rat_ap: AnimationPlayer = players[1]
+			for anim_name in ["Walk", "Ram", "SwordSlash", "RageRoar"]:
+				t.assert_true(rat_ap.has_animation(anim_name), "Menu Rat King has animation %s" % anim_name)
+
+	_tree.root.remove_child(menu)
+	menu.free()
+
+
+func test_09_rat_king_boss_in_parlor_animations_stun_and_victory(t: RefCounted) -> void:
+	_gm.initialize_and_start(false)
+	_gm.tutorial_controller.skip_tutorial() if _gm.tutorial_controller.has_method("skip_tutorial") else null
+	_gm.current_state = ParlorGameManagerScript.GameState.PLAYING
+
+	var boss: RatKingController = _gm.spawn_rat_king("RouteC")
+	t.assert_not_null(boss, "spawn_rat_king spawns RatKingController in parlor")
+	if boss == null:
+		return
+
+	var anims := boss.get_available_animations()
+	t.assert_true(anims.has("Walk"), "Parlor Rat King has Walk animation")
+	t.assert_true(anims.has("Ram"), "Parlor Rat King has Ram animation")
+	t.assert_true(anims.has("SwordSlash"), "Parlor Rat King has SwordSlash animation")
+	t.assert_true(anims.has("RageRoar"), "Parlor Rat King has RageRoar animation")
+	t.assert_true(_gm.hud._boss_panel.visible, "Boss health bar is visible when Rat King spawns")
+
+	# Repeated handheld snowball barrage (3 hits) stuns the Rat King
+	var hp_before := boss.current_hp
+	t.assert_true(boss.apply_snowball_impact(22.0, Vector3.BACK, 6.0, 8.0, 901), "Rat King accepts handheld hit 1")
+	t.assert_true(boss.apply_snowball_impact(22.0, Vector3.BACK, 6.0, 8.0, 902), "Rat King accepts handheld hit 2")
+	t.assert_true(boss.apply_snowball_impact(22.0, Vector3.BACK, 6.0, 8.0, 903), "Rat King accepts handheld hit 3")
+	t.assert_true(boss.current_hp < hp_before, "Rat King HP drops on snowball hits")
+	t.assert_eq(boss.state, RatKingController.BossState.STUNNED, "3 handheld snowballs stun Rat King")
+	t.assert_true(boss.get_node("StunHalo").visible, "StunHalo visible while Rat King is stunned")
+
+	# Defeating Rat King triggers VICTORY and cleans up HUD
+	boss.apply_snowball_impact(500.0, Vector3.BACK, 8.0, 40.0, 904)
+	t.assert_eq(boss.state, RatKingController.BossState.DEFEATED, "Rat King enters DEFEATED at 0 HP")
+	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.VICTORY, "ParlorGameManager transitions to VICTORY")
+	t.assert_false(_gm.hud._boss_panel.visible, "Boss bar hidden after victory")
+	t.assert_true(_gm.hud._victory_overlay.visible, "Victory overlay shown after defeating Rat King")
