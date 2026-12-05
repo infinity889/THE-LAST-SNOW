@@ -1,19 +1,23 @@
 class_name NutcrackerController
 extends CharacterBody3D
 
-## Third-person orthographic gameplay controller for the miniature wooden Nutcracker.
+## Gameplay controller for the miniature wooden Nutcracker (First-Person + Isometric).
 ## Handles camera-relative WASD movement, smooth visual rotation, real-time animations
 ## from nutcracker.glb (with safe fallbacks for missing Awakening/Hit animations),
-## physical snowball interaction (E), cursor floor aiming (RMB), and launching (LMB).
+## handheld snowball scooping (E / hold E), first-person hands viewmodel, aiming (RMB),
+## and 3D crosshair snowball throwing (LMB).
 
 const ParlorSnowballControllerScript := preload("res://scripts/snow/parlor_snowball_controller.gd")
 const VisualPolish := preload("res://scripts/visuals/visual_polish_helper.gd")
+const FPViewModelScript := preload("res://scripts/player/fp_viewmodel_controller.gd")
+const FPViewModelScene := preload("res://scenes/player/nutcracker_fp_viewmodel.tscn")
 
 signal moved_distance(distance: float)
 signal snowball_created(initial_amount: float)
 signal snowball_updated(snow_amount: float, max_snow: float, speed_multiplier: float, is_holding: bool)
 signal snowball_launched(projectile: Node3D, launched_snow: float)
 signal snowball_feedback(message_key: StringName)
+signal viewmodel_audio_cue(cue_name: StringName)
 
 @export_group("Movement")
 @export var base_move_speed: float = 5.2
@@ -32,7 +36,8 @@ signal snowball_feedback(message_key: StringName)
 @export var fp_pitch_min_deg: float = -62.0
 @export var fp_pitch_max_deg: float = 55.0
 @export var fp_fov_normal: float = 74.0
-@export var fp_fov_aim: float = 58.0
+@export var fp_fov_aim: float = 60.0
+@export var scoop_hold_interval: float = 0.24
 
 var controls_enabled: bool = false
 var is_aiming: bool = false
@@ -46,6 +51,8 @@ var _fp_camera: Camera3D = null
 var _fp_yaw: float = 0.0
 var _fp_pitch: float = deg_to_rad(-6.0)
 var _fp_bob_phase: float = 0.0
+var _fp_viewmodel: FPViewModelScript = null
+var _scoop_hold_timer: float = 0.0
 var _snow_grid: Node = null
 var _projectiles_root: Node = null
 var _arena_bounds: Rect2 = Rect2(-16.5, -13.5, 33.0, 27.0)
@@ -94,6 +101,7 @@ func _ready() -> void:
 
 	_resolve_model_components()
 	_build_grounding_visuals()
+	_build_fp_hands_viewmodel()
 	_build_aim_indicator()
 	_connect_snowball_signals()
 	set_aim_indicator_visible(false)
@@ -145,6 +153,7 @@ func set_first_person_mode(enabled: bool) -> void:
 			_fp_camera.current = false
 		if _gameplay_camera != null:
 			_gameplay_camera.current = true
+	_sync_fp_hands_visibility()
 	_update_grounding_visuals()
 
 
@@ -158,6 +167,8 @@ func apply_mouse_look(delta_px: Vector2) -> void:
 	facing_direction = get_fp_forward_direction()
 	aim_direction = facing_direction
 	_apply_fp_camera_orientation()
+	if _fp_viewmodel != null:
+		_fp_viewmodel.add_look_input(delta_px)
 
 
 func get_fp_forward_direction() -> Vector3:
@@ -198,8 +209,28 @@ func get_held_snow_amount() -> float:
 	return _snowball.get_held_snow_amount()
 
 
+func get_snowball_count() -> int:
+	if _snowball == null:
+		return 0
+	return _snowball.get_snowball_count()
+
+
+func get_max_snowballs() -> int:
+	if _snowball == null:
+		return 5
+	return _snowball.get_max_snowballs()
+
+
 func is_holding_snowball() -> bool:
 	return _snowball != null and _snowball.is_holding()
+
+
+func get_fp_hands_root() -> Node3D:
+	return _fp_viewmodel
+
+
+func get_fp_viewmodel() -> FPViewModelScript:
+	return _fp_viewmodel
 
 
 func set_controls_enabled(enabled: bool) -> void:
@@ -208,6 +239,7 @@ func set_controls_enabled(enabled: bool) -> void:
 		is_aiming = false
 		velocity = Vector3.ZERO
 		set_aim_indicator_visible(false)
+	_sync_fp_hands_visibility()
 
 
 func set_frozen_toy_pose(frozen: bool) -> void:
@@ -275,11 +307,15 @@ func reset_for_gameplay(spawn_pos: Vector3, face_dir: Vector3 = Vector3(0.0, 0.0
 	_oneshot_active = false
 	is_aiming = false
 	_hit_flash_timer = 0.0
+	_scoop_hold_timer = 0.0
 	_clear_skeleton_overrides()
 	if _snowball != null:
 		_snowball.reset()
+	if _fp_viewmodel != null:
+		_fp_viewmodel.reset_viewmodel(0)
 	place_at(spawn_pos, face_dir)
 	set_aim_indicator_visible(false)
+	_sync_fp_hands_visibility()
 	_play_anim(&"idle", 0.05)
 
 
@@ -339,7 +375,16 @@ func _physics_process(delta: float) -> void:
 	if moved > 0.001:
 		moved_distance.emit(moved)
 
-	# 2. Aiming (RMB hold) & direction
+	# 2. Continuous scooping while holding E
+	if Input.is_action_pressed(&"snowball_toggle"):
+		_scoop_hold_timer += delta
+		if _scoop_hold_timer >= scoop_hold_interval:
+			_scoop_hold_timer = 0.0
+			try_toggle_snowball(true)
+	else:
+		_scoop_hold_timer = 0.0
+
+	# 3. Aiming (RMB hold) & direction
 	var holding := is_holding_snowball()
 	is_aiming = holding and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
 
@@ -347,12 +392,13 @@ func _physics_process(delta: float) -> void:
 		facing_direction = get_fp_forward_direction()
 		aim_direction = facing_direction
 		_step_fp_camera_feel(moved, delta)
+		_step_fp_hands(moved, delta)
 	else:
 		var cursor_dir := get_cursor_aim_direction()
 		if cursor_dir.length_squared() > 0.001:
 			aim_direction = cursor_dir
 
-		# 3. Rotate Nutcracker smoothly toward aim direction (when aiming) or movement direction
+		# 3b. Rotate Nutcracker smoothly toward aim direction (when aiming) or movement direction
 		var desired_face := facing_direction
 		if is_aiming:
 			desired_face = aim_direction
@@ -368,7 +414,7 @@ func _physics_process(delta: float) -> void:
 				var target_yaw := atan2(-facing_direction.x, -facing_direction.z)
 				_visual_root.rotation.y = lerp_angle(_visual_root.rotation.y, target_yaw, clampf(rotation_speed * delta, 0.0, 1.0))
 
-	# 4. Update physical held/idle snowball
+	# 4. Update handheld snowball world state & cooldowns
 	if _snowball != null:
 		_snowball.update_snowball(global_position, facing_direction, move_dir, moved, delta)
 
@@ -391,7 +437,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 
 	if event.is_action_pressed(&"snowball_toggle"):
-		try_toggle_snowball()
+		_scoop_hold_timer = 0.0
+		try_toggle_snowball(false)
 		get_viewport().set_input_as_handled()
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
@@ -405,12 +452,15 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 
 
-func try_toggle_snowball() -> bool:
+func try_toggle_snowball(silent_when_full: bool = false) -> bool:
 	if _snowball == null:
 		return false
-	var was_holding := _snowball.is_holding()
-	var ok := _snowball.toggle_interact(global_position, facing_direction)
-	if ok and not was_holding and _snowball.is_holding():
+	var prev_count := get_snowball_count()
+	var ok := _snowball.pickup_snowball(global_position, facing_direction, silent_when_full)
+	if ok:
+		if _fp_viewmodel != null:
+			_fp_viewmodel.trigger_pickup(get_snowball_count(), prev_count)
+		_sync_fp_hands_visibility()
 		if _anim_player != null and _anim_player.has_animation(&"gather_snow"):
 			_play_anim(&"gather_snow", 0.08, true)
 	return ok
@@ -419,31 +469,93 @@ func try_toggle_snowball() -> bool:
 func try_launch_snowball(direction_override: Vector3 = Vector3.ZERO) -> SnowballProjectile:
 	if _snowball == null or not _snowball.can_launch():
 		return null
+
+	var spawn_pos := _compute_throw_spawn_position()
 	var launch_dir := direction_override
 	if launch_dir.length_squared() < 0.001:
 		if is_first_person:
-			launch_dir = get_fp_forward_direction()
+			launch_dir = _compute_fp_throw_direction(spawn_pos)
 		else:
-			var cursor_dir := get_cursor_aim_direction()
-			launch_dir = cursor_dir if cursor_dir.length_squared() > 0.001 else facing_direction
-	launch_dir.y = 0.0
-	if launch_dir.length_squared() < 0.001:
-		launch_dir = Vector3.FORWARD
-	launch_dir = launch_dir.normalized()
+			launch_dir = _compute_iso_throw_direction(spawn_pos)
+	else:
+		launch_dir = launch_dir.normalized()
 
-	# Snap facing toward launch direction so throw looks crisp
-	facing_direction = launch_dir
-	aim_direction = launch_dir
-	if not is_first_person and _visual_root != null:
-		_visual_root.rotation.y = atan2(-facing_direction.x, -facing_direction.z)
+	var flat_dir := Vector3(launch_dir.x, 0.0, launch_dir.z)
+	if flat_dir.length_squared() > 0.001:
+		facing_direction = flat_dir.normalized()
+		aim_direction = facing_direction
+		if not is_first_person and _visual_root != null:
+			_visual_root.rotation.y = atan2(-facing_direction.x, -facing_direction.z)
 
-	var proj := _snowball.launch(global_position, launch_dir)
+	var proj := _snowball.launch(spawn_pos, launch_dir, true)
 	if proj != null:
-		is_aiming = false
-		set_aim_indicator_visible(false)
+		if _fp_viewmodel != null:
+			_fp_viewmodel.trigger_throw(get_snowball_count())
+		_sync_fp_hands_visibility()
+		if not is_holding_snowball():
+			is_aiming = false
+			set_aim_indicator_visible(false)
 		if _anim_player != null and _anim_player.has_animation(&"throw_snow"):
 			_play_anim(&"throw_snow", 0.06, true)
 	return proj
+
+
+func _compute_throw_spawn_position() -> Vector3:
+	# Right hand is the active holding & throwing hand
+	if is_first_person and _fp_camera != null and is_inside_tree():
+		var cam_pos := _fp_camera.global_position
+		var cam_fwd := -_fp_camera.global_basis.z
+		var cam_right := _fp_camera.global_basis.x
+		var cam_up := _fp_camera.global_basis.y
+		return cam_pos + cam_fwd * 0.62 + cam_right * 0.14 - cam_up * 0.10
+	var base_p := global_position if is_inside_tree() else position
+	var fwd := facing_direction.normalized() if facing_direction.length_squared() > 0.001 else Vector3.FORWARD
+	var right := Vector3(-fwd.z, 0.0, fwd.x).normalized()
+	return Vector3(base_p.x, 1.02, base_p.z) + fwd * 0.52 + right * 0.14
+
+
+func _compute_fp_throw_direction(spawn_pos: Vector3) -> Vector3:
+	if _fp_camera == null or not is_inside_tree():
+		return get_fp_forward_direction()
+	var cam_origin := _fp_camera.global_position
+	var cam_dir := -_fp_camera.global_basis.z.normalized()
+	var target_point := cam_origin + cam_dir * 26.0
+
+	if get_world_3d() != null:
+		var space := get_world_3d().direct_space_state
+		if space != null:
+			# Raycast against World (Layer 1) + Enemies (Layer 3)
+			var q := PhysicsRayQueryParameters3D.create(cam_origin, cam_origin + cam_dir * 32.0, 1 | 4)
+			q.exclude = [get_rid()]
+			var hit := space.intersect_ray(q)
+			if not hit.is_empty():
+				var hp: Vector3 = hit["position"]
+				if cam_origin.distance_to(hp) >= 2.2:
+					target_point = hp
+
+	var to_target := target_point - spawn_pos
+	return to_target.normalized() if to_target.length_squared() > 0.001 else cam_dir
+
+
+func _compute_iso_throw_direction(spawn_pos: Vector3) -> Vector3:
+	var cursor_dir := get_cursor_aim_direction()
+	var flat := cursor_dir if cursor_dir.length_squared() > 0.001 else facing_direction
+	flat = Vector3(flat.x, 0.0, flat.z).normalized()
+	if not is_inside_tree():
+		return flat
+	var cam := _gameplay_camera if _gameplay_camera != null else get_viewport().get_camera_3d()
+	if cam != null:
+		var mouse_pos := get_viewport().get_mouse_position()
+		var ray_origin := cam.project_ray_origin(mouse_pos)
+		var ray_dir := cam.project_ray_normal(mouse_pos)
+		var target_plane := Plane(Vector3.UP, 0.65)
+		var hit: Variant = target_plane.intersects_ray(ray_origin, ray_dir)
+		if hit != null:
+			var hp: Vector3 = hit
+			var delta_v := hp - spawn_pos
+			if Vector2(delta_v.x, delta_v.z).length() >= 1.2:
+				return delta_v.normalized()
+	return (flat + Vector3(0.0, -0.04, 0.0)).normalized()
 
 
 func get_cursor_aim_direction() -> Vector3:
@@ -483,12 +595,14 @@ func _fp_relative_dir(input_2d: Vector2) -> Vector3:
 func _step_fp_camera_feel(moved: float, delta: float) -> void:
 	if _head_pivot != null:
 		var speed_frac := clampf(Vector2(velocity.x, velocity.z).length() / maxf(1.0, base_move_speed), 0.0, 1.0)
+		var aim_damp := 0.30 if is_aiming else 1.0
 		if moved > 0.002:
-			_fp_bob_phase += delta * lerpf(6.5, 10.5, speed_frac)
+			_fp_bob_phase = fmod(_fp_bob_phase + delta * lerpf(7.5, 11.2, speed_frac), TAU * 2.0)
 		else:
 			_fp_bob_phase = lerpf(_fp_bob_phase, 0.0, clampf(delta * 6.0, 0.0, 1.0))
-		var bob_y := sin(_fp_bob_phase) * 0.032 * speed_frac
-		var bob_x := cos(_fp_bob_phase * 0.5) * 0.016 * speed_frac
+		# Restrained head motion to prevent motion sickness & preserve crisp aiming
+		var bob_y := sin(_fp_bob_phase) * 0.011 * speed_frac * aim_damp
+		var bob_x := cos(_fp_bob_phase * 0.5) * 0.005 * speed_frac * aim_damp
 		_head_pivot.position = Vector3(bob_x, fp_eye_height + bob_y, 0.0)
 	if _fp_camera != null:
 		var target_fov := fp_fov_aim if is_aiming else fp_fov_normal
@@ -777,8 +891,52 @@ func _on_sb_created(initial_amount: float) -> void:
 	snowball_created.emit(initial_amount)
 
 
-func _on_sb_changed(amount: float, max_cap: float, sb_state: int, speed_mult: float) -> void:
-	snowball_updated.emit(amount, max_cap, speed_mult, sb_state == ParlorSnowballControllerScript.SnowballState.HOLDING)
+func _on_sb_changed(count: int, max_cap: int, sb_state: int, speed_mult: float) -> void:
+	_sync_fp_hands_visibility()
+	snowball_updated.emit(float(count), float(max_cap), speed_mult, sb_state == ParlorSnowballControllerScript.SnowballState.HOLDING)
+
+
+func _build_fp_hands_viewmodel() -> void:
+	if _fp_camera == null or _fp_viewmodel != null:
+		return
+
+	_fp_viewmodel = _fp_camera.get_node_or_null("ViewModelRoot") as FPViewModelScript
+	if _fp_viewmodel == null:
+		_fp_viewmodel = FPViewModelScene.instantiate() as FPViewModelScript
+		_fp_viewmodel.name = "ViewModelRoot"
+		_fp_camera.add_child(_fp_viewmodel)
+	_fp_viewmodel.ensure_initialized()
+	if not _fp_viewmodel.audio_cue.is_connected(_on_vm_audio_cue):
+		_fp_viewmodel.audio_cue.connect(_on_vm_audio_cue)
+
+
+func _on_vm_audio_cue(cue_name: StringName) -> void:
+	viewmodel_audio_cue.emit(cue_name)
+
+
+func _sync_fp_hands_visibility() -> void:
+	if _fp_viewmodel == null:
+		return
+	var show_vm := is_first_person and controls_enabled and not _frozen_toy_mode and not _awakening_active
+	_fp_viewmodel.set_active(show_vm, get_snowball_count())
+
+
+func _step_fp_hands(_moved: float, delta: float) -> void:
+	if _fp_viewmodel == null:
+		return
+	_sync_fp_hands_visibility()
+	if not _fp_viewmodel.visible:
+		return
+	var horiz_speed := Vector2(velocity.x, velocity.z).length()
+	_fp_viewmodel.step_viewmodel(
+		delta,
+		horiz_speed,
+		get_current_move_speed(),
+		is_aiming,
+		get_snowball_count(),
+		_fp_camera,
+		get_rid()
+	)
 
 
 func _on_sb_launched(proj: Node3D, amount: float) -> void:

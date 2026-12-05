@@ -1,8 +1,9 @@
-[gd_scene load_steps=5 format=3]
+[gd_scene load_steps=6 format=3]
 
 [ext_resource type="Script" path="res://scripts/player/nutcracker_controller.gd" id="1_ctrl"]
 [ext_resource type="PackedScene" path="res://assets/models/characters/nutcracker.glb" id="2_model"]
 [ext_resource type="Script" path="res://scripts/snow/parlor_snowball_controller.gd" id="3_sb"]
+[ext_resource type="PackedScene" path="res://scenes/player/nutcracker_fp_viewmodel.tscn" id="4_fp_vm"]
 
 [sub_resource type="CapsuleShape3D" id="Shape_Nutcracker"]
 radius = 0.45
@@ -27,8 +28,10 @@ transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.42, 0)
 
 [node name="FirstPersonCamera" type="Camera3D" parent="HeadPivot"]
 fov = 74.0
-near = 0.08
+near = 0.03
 far = 120.0
+
+[node name="ViewModelRoot" parent="HeadPivot/FirstPersonCamera" instance=ExtResource("4_fp_vm")]
 
 [node name="SnowballHoldPoint" type="Marker3D" parent="."]
 transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.45, -1.05)
