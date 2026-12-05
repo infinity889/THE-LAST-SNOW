@@ -9,6 +9,8 @@ extends Node
 
 const NutcrackerPlayerScene := preload("res://scenes/player/nutcracker_player.tscn")
 const MouseSoldierScene := preload("res://scenes/enemies/mouse_soldier.tscn")
+const RatKingScene := preload("res://scenes/enemies/rat_king.tscn")
+const MAIN_MENU_SCENE_PATH := "res://menu/main_menu.tscn"
 const SnowGridSystemScript := preload("res://scripts/snow/snow_grid_system.gd")
 const WindowSnowSourceScript := preload("res://scripts/environment/window_snow_source.gd")
 const FireplaceHeatControllerScript := preload("res://scripts/environment/fireplace_heat_controller.gd")
@@ -24,20 +26,26 @@ enum GameState {
 	PLAYING,
 	PAUSED,
 	DEFEAT,
+	VICTORY,
 }
 
 signal state_changed(previous_state: GameState, new_state: GameState)
 signal enemy_spawned(enemy: Node3D)
 signal enemy_defeated(total_defeated: int)
+signal boss_spawned(boss: Node3D)
+signal boss_defeated()
 
 @export var auto_start_on_ready: bool = true
 @export var default_first_person_view: bool = true
 @export var max_active_enemies: int = 8
 @export var reinforcement_interval: float = 6.5
+@export var boss_spawn_defeated_threshold: int = 6
 
 var current_state: GameState = GameState.INTRO
 var is_first_person_view: bool = true
 var total_defeated_enemies: int = 0
+var active_boss: RatKingController = null
+var _boss_has_spawned: bool = false
 
 var parlor: RoomEnvironment = null
 var snow_grid: SnowGridSystem = null
@@ -177,11 +185,9 @@ func _connect_signals() -> void:
 		audio.play_sfx(&"snow_crunch", 1.0, 0.14)
 		tutorial_controller.notify_snowball_created(amt)
 	)
-	player.snowball_updated.connect(func(amt: float, mx: float, spd: float, holding: bool) -> void:
-		hud.update_snowball(amt, mx, spd, holding)
-		if holding and amt > 1.0:
-			audio.play_sfx(&"snow_crunch", randf_range(0.92, 1.1), 0.24)
-		tutorial_controller.notify_snowball_updated(amt, mx, holding)
+	player.snowball_updated.connect(func(count: float, mx: float, spd: float, holding: bool) -> void:
+		hud.update_snowball(count, mx, spd, holding)
+		tutorial_controller.notify_snowball_updated(count, mx, holding)
 	)
 	player.snowball_launched.connect(func(proj: Node3D, amt: float) -> void:
 		audio.play_sfx(&"snowball_launch")
@@ -199,10 +205,14 @@ func _connect_signals() -> void:
 	player.snowball_feedback.connect(func(msg_key: StringName) -> void:
 		match msg_key:
 			&"no_snow_nearby":
-				hud.show_toast("Подойдите ближе к снегу, чтобы скатать ком!", 2.2)
-			&"snowball_too_far":
-				hud.show_toast("Подойдите ближе к оставленному кому, чтобы взять его!", 2.2)
+				hud.show_toast("Подойдите ближе к снегу, чтобы поднять снежок!", 2.2)
+			&"hands_full":
+				hud.show_toast("В руках уже максимум снежков (5 / 5)!", 1.8)
 	)
+	if player.has_signal("viewmodel_audio_cue"):
+		player.viewmodel_audio_cue.connect(func(cue_name: StringName) -> void:
+			audio.play_sfx(cue_name, randf_range(0.94, 1.06), 0.12)
+		)
 
 	window_snow.snow_gust_triggered.connect(func(added: float) -> void:
 		audio.play_sfx(&"wind_gust", 1.0, 1.0)
@@ -220,6 +230,7 @@ func _connect_signals() -> void:
 
 	hud.resume_requested.connect(func() -> void: set_paused(false))
 	hud.restart_requested.connect(func(replay_intro: bool) -> void: restart_game(replay_intro))
+	hud.main_menu_requested.connect(return_to_main_menu)
 
 
 func start_new_game_with_intro() -> void:
@@ -230,6 +241,8 @@ func start_new_game_with_intro() -> void:
 	_clear_runtime_entities()
 	_pending_spawn_queue.clear()
 	total_defeated_enemies = 0
+	active_boss = null
+	_boss_has_spawned = false
 	_reinforcement_timer = 0.0
 	castle_health.reset()
 	tutorial_controller.reset()
@@ -237,8 +250,10 @@ func start_new_game_with_intro() -> void:
 	hud.set_hud_visible(false)
 	hud.set_pause_visible(false)
 	hud.set_defeat_visible(false)
+	hud.set_victory_visible(false)
+	hud.set_boss_bar_visible(false)
 	hud.update_castle_health(castle_health.current_hp, castle_health.max_hp)
-	hud.update_snowball(0.0, 100.0, 1.0, false)
+	hud.update_snowball(0.0, float(player.get_max_snowballs()), 1.0, false)
 
 	_set_state(GameState.INTRO)
 	_sync_mouse_capture()
@@ -257,14 +272,21 @@ func restart_game(replay_intro: bool = false) -> void:
 	_clear_runtime_entities()
 	_pending_spawn_queue.clear()
 	total_defeated_enemies = 0
+	active_boss = null
+	_boss_has_spawned = false
 	_reinforcement_timer = 0.0
 	castle_health.reset()
 	tutorial_controller.reset()
 	snow_grid.reset_snow()
+	if hud != null:
+		hud.set_victory_visible(false)
+		hud.set_boss_bar_visible(false)
 
 	# Establish clean post-intro gameplay state immediately without replaying intro
 	intro_controller.has_finished = false
 	intro_controller.is_playing = false
+	intro_controller.has_scout_mouse_handoff = false
+	intro_controller._scout_mouse_revealed = false
 	intro_controller.finish_intro(true)
 
 
@@ -370,7 +392,22 @@ func _process(delta: float) -> void:
 				spawn_mouse_soldier(rname, false)
 
 
-func spawn_mouse_soldier(route_name: String, tutorial_mode: bool = false) -> MouseSoldierController:
+func return_to_main_menu() -> void:
+	if is_inside_tree() and get_tree().paused:
+		get_tree().paused = false
+	if DisplayServer.get_name() != "headless":
+		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+	if audio != null:
+		audio.stop_all()
+	if is_inside_tree():
+		get_tree().change_scene_to_file(MAIN_MENU_SCENE_PATH)
+
+
+func spawn_mouse_soldier(
+	route_name: String,
+	tutorial_mode: bool = false,
+	start_pos_override: Vector3 = Vector3.INF
+) -> MouseSoldierController:
 	if _enemies_container == null or not _routes.has(route_name):
 		return null
 	var pts: PackedVector3Array = _routes[route_name]
@@ -387,9 +424,67 @@ func spawn_mouse_soldier(route_name: String, tutorial_mode: bool = false) -> Mou
 		Callable(self, "is_gameplay_active"),
 		tutorial_mode
 	)
+	if start_pos_override.is_finite():
+		var flat_p := Vector3(start_pos_override.x, 0.0, start_pos_override.z)
+		if mouse.is_inside_tree():
+			mouse.global_position = flat_p
+		else:
+			mouse.position = flat_p
 	mouse.defeated.connect(_on_mouse_defeated)
 	enemy_spawned.emit(mouse)
 	return mouse
+
+
+func spawn_rat_king(route_name: String = "RouteC") -> RatKingController:
+	if _enemies_container == null or not _routes.has(route_name):
+		return null
+	if active_boss != null and is_instance_valid(active_boss):
+		return active_boss
+	var pts: PackedVector3Array = _routes[route_name]
+	if pts.is_empty():
+		return null
+
+	var boss := RatKingScene.instantiate() as RatKingController
+	_enemies_container.add_child(boss)
+	boss.setup(
+		pts,
+		snow_grid,
+		castle_health,
+		parlor.get_arena_bounds(),
+		Callable(self, "is_gameplay_active")
+	)
+	boss.health_changed.connect(func(cur: float, mx: float, crowns: int) -> void:
+		if hud != null:
+			hud.update_boss_health(cur, mx, crowns)
+	)
+	boss.roar_triggered.connect(func() -> void:
+		if audio != null:
+			audio.play_sfx(&"boss_roar", 1.0, 0.5)
+	)
+	boss.stunned.connect(func(_dur: float) -> void:
+		if audio != null:
+			audio.play_sfx(&"boss_stun", 1.0, 0.3)
+		if hud != null:
+			hud.show_toast("Крысиный король оглушён! Забросайте его снежками!", 2.8)
+	)
+	boss.summon_requested.connect(func(count: int) -> void:
+		var rnames: Array[String] = ["RouteA", "RouteB", "RouteC"]
+		for i in range(count):
+			spawn_mouse_soldier(rnames[i % rnames.size()], false)
+		if hud != null:
+			hud.show_toast("Крысиный король зовёт подкрепление!", 2.6)
+	)
+	boss.defeated.connect(_on_rat_king_defeated)
+
+	active_boss = boss
+	_boss_has_spawned = true
+	if hud != null:
+		hud.set_boss_bar_visible(true)
+		hud.update_boss_health(boss.current_hp, boss.max_hp, boss.remaining_crowns)
+		hud.update_objective("Одолейте Крысиного короля!")
+		hud.show_toast("♛ Появился Крысиный король! Забросайте его снежками, чтобы оглушить!", 3.6)
+	boss_spawned.emit(boss)
+	return boss
 
 
 func _on_intro_finished(_was_skipped: bool) -> void:
@@ -400,8 +495,12 @@ func _on_intro_finished(_was_skipped: bool) -> void:
 	hud.set_pause_visible(false)
 	hud.set_defeat_visible(false)
 	hud.update_castle_health(castle_health.current_hp, castle_health.max_hp)
-	hud.update_snowball(0.0, 100.0, 1.0, false)
+	hud.update_snowball(0.0, float(player.get_max_snowballs()), 1.0, false)
 	tutorial_controller.start_tutorial()
+
+	# Seamless handoff: if the scout mouse emerged during Scene 7, keep him alive marching toward the castle!
+	if intro_controller != null and intro_controller.has_scout_mouse_handoff:
+		spawn_mouse_soldier("RouteA", false, intro_controller.scout_mouse_handoff_pos)
 
 
 func _on_tutorial_mouse_requested() -> void:
@@ -429,15 +528,46 @@ func _on_tutorial_completed() -> void:
 func _on_mouse_defeated(_enemy: Node3D) -> void:
 	total_defeated_enemies += 1
 	enemy_defeated.emit(total_defeated_enemies)
+	if (
+		current_state == GameState.PLAYING
+		and not _boss_has_spawned
+		and total_defeated_enemies >= boss_spawn_defeated_threshold
+	):
+		spawn_rat_king("RouteC")
+
+
+func _on_rat_king_defeated(_boss: Node3D) -> void:
+	if current_state == GameState.VICTORY or current_state == GameState.DEFEAT:
+		return
+	active_boss = null
+	_pending_spawn_queue.clear()
+	# Scatter remaining mouse soldiers when their King falls
+	if _enemies_container != null:
+		for child in _enemies_container.get_children():
+			if is_instance_valid(child) and child != _boss and child.is_in_group(&"mouse_enemies"):
+				child.remove_from_group(&"mouse_enemies")
+				child.queue_free()
+	_set_state(GameState.VICTORY)
+	player.set_controls_enabled(false)
+	fireplace_heat.set_melting_active(false)
+	if hud != null:
+		hud.set_boss_bar_visible(false)
+		hud.set_pause_visible(false)
+		hud.set_victory_visible(true, total_defeated_enemies)
+	_sync_mouse_capture()
+	if audio != null:
+		audio.play_sfx(&"victory")
+	boss_defeated.emit()
 
 
 func _on_castle_destroyed() -> void:
-	if current_state == GameState.DEFEAT:
+	if current_state == GameState.DEFEAT or current_state == GameState.VICTORY:
 		return
 	_set_state(GameState.DEFEAT)
 	_pending_spawn_queue.clear()
 	player.set_controls_enabled(false)
 	fireplace_heat.set_melting_active(false)
+	hud.set_boss_bar_visible(false)
 	hud.set_pause_visible(false)
 	hud.set_defeat_visible(true, total_defeated_enemies)
 	_sync_mouse_capture()

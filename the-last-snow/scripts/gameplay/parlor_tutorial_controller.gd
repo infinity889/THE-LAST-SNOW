@@ -21,17 +21,17 @@ signal test_group_requested()
 signal tutorial_completed()
 
 const MOVE_THRESHOLD := 2.2
-const ROLL_TARGET_SNOW := 20.0
-const SLOWDOWN_DEMO_DURATION := 3.2
-const CLEARED_PATH_TIP_DURATION := 4.2
+const ROLL_TARGET_SNOW := 3.0
+const SLOWDOWN_DEMO_DURATION := 2.4
+const CLEARED_PATH_TIP_DURATION := 4.0
 
 const STEP_TEXTS := {
 	TutorialStep.MOVE: "Используйте WASD для движения",
-	TutorialStep.CREATE_SNOWBALL: "Подойдите к снегу и нажмите E",
-	TutorialStep.ROLL_SNOWBALL: "Катайте снежный ком, чтобы увеличить его",
-	TutorialStep.SLOWDOWN_DEMO: "Чем больше ком, тем медленнее Щелкунчик",
-	TutorialStep.LAUNCH_SNOWBALL: "Прицельтесь мышью и нажмите ЛКМ",
-	TutorialStep.CLEARED_PATH_TIP: "Собирая снег, вы открываете мышам быстрый путь",
+	TutorialStep.CREATE_SNOWBALL: "Подойдите к снегу и нажмите E, чтобы поднять снежок в руки",
+	TutorialStep.ROLL_SNOWBALL: "Наберите ещё снежков в руки (нажимайте или держите E)",
+	TutorialStep.SLOWDOWN_DEMO: "В руках помещается до 5 снежков — готовьтесь к броску!",
+	TutorialStep.LAUNCH_SNOWBALL: "Прицельтесь в мышь и нажмите ЛКМ, чтобы кинуть снежок",
+	TutorialStep.CLEARED_PATH_TIP: "Подбирая снег с пола, вы открываете мышам быстрый путь",
 	TutorialStep.DEFEND_CASTLE: "Защитите игрушечный замок!",
 }
 
@@ -93,13 +93,13 @@ func notify_snowball_created(_initial_amount: float) -> void:
 		_set_step(TutorialStep.ROLL_SNOWBALL)
 
 
-func notify_snowball_updated(snow_amount: float, _max_snow: float, is_holding: bool) -> void:
+func notify_snowball_updated(snowball_count: float, max_snowballs: float, is_holding: bool) -> void:
 	if not is_active or not is_holding:
 		return
-	if current_step == TutorialStep.ROLL_SNOWBALL and snow_amount >= ROLL_TARGET_SNOW:
+	if current_step == TutorialStep.ROLL_SNOWBALL and snowball_count >= ROLL_TARGET_SNOW:
 		_step_timer = 0.0
 		_set_step(TutorialStep.SLOWDOWN_DEMO)
-	elif current_step == TutorialStep.SLOWDOWN_DEMO and snow_amount >= 42.0 and _step_timer >= 1.2:
+	elif current_step == TutorialStep.SLOWDOWN_DEMO and snowball_count >= maxf(4.0, max_snowballs) and _step_timer >= 0.8:
 		_enter_launch_step()
 
 
