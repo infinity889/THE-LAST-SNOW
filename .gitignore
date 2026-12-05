@@ -1,0 +1,14 @@
+# Godot 4 caches and import artifacts
+.godot/
+the-last-snow/.godot/
+
+# Exported builds
+builds/
+*.pck
+*.wasm
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.tmp
+*.log
