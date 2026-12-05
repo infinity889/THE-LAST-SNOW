@@ -4,6 +4,12 @@ extends Node3D
 const GameConfigScript := preload("res://scripts/data/game_config.gd")
 const DamageableScript := preload("res://scripts/core/damageable.gd")
 const SnowGridScript := preload("res://scripts/snow/snow_grid.gd")
+const VisualPolish := preload("res://scripts/visuals/visual_polish_helper.gd")
+
+const ANIM_WALK := &"Walk"
+const ANIM_RAM := &"Ram"
+const ANIM_SLASH := &"SwordSlash"
+const ANIM_ROAR := &"RageRoar"
 
 enum BossState {
 	IDLE,
@@ -56,6 +62,11 @@ var _defeat_emitted: bool = false
 var _anim_time: float = 0.0
 
 var _visuals: Node3D = null
+var _model_root: Node3D = null
+var _anim_player: AnimationPlayer = null
+var _skeleton: Skeleton3D = null
+var _root_bone_idx: int = -1
+var _contact_shadow: MeshInstance3D = null
 var _heads_root: Node3D = null
 var _crown_nodes: Array[Node3D] = []
 var _head_nodes: Array[Node3D] = []
@@ -67,9 +78,12 @@ func _ready() -> void:
 	add_to_group(DamageableScript.GROUP_DAMAGEABLE)
 	add_to_group(&"boss")
 	_visuals = get_node_or_null("Visuals")
+	_model_root = get_node_or_null("Visuals/RatKingModel") as Node3D
 	_heads_root = get_node_or_null("Visuals/Heads")
 	_telegraph_node = get_node_or_null("Visuals/ChargeTelegraph")
 	_stun_halo = get_node_or_null("StunHalo")
+	_resolve_model_components()
+	_build_grounding_visuals()
 	_ensure_seven_heads()
 	_sync_crown_visuals()
 	_sync_state_visuals()
@@ -123,9 +137,18 @@ func get_phase() -> int:
 	return 3
 
 
+func get_available_animations() -> PackedStringArray:
+	if _anim_player == null:
+		return PackedStringArray()
+	return _anim_player.get_animation_list()
+
+
 func _physics_process(delta: float) -> void:
 	_anim_time += delta
 	_animate_heads()
+	_lock_root_horizontal_motion()
+	if _stun_halo != null and _stun_halo.visible:
+		_stun_halo.rotation.y += delta * 2.8
 	if _game_manager != null and not bool(_game_manager.call("is_gameplay_active")):
 		return
 	step_boss(delta)
@@ -273,6 +296,7 @@ func _step_charge(delta: float) -> void:
 		if _flat_dist(next_pos, base_pos) <= base_rad + hit_radius:
 			var dmg := 12.0 + float(get_phase() - 1) * 4.0 # 12 / 16 / 20
 			_base.call("take_damage", dmg)
+			_play_anim(ANIM_SLASH, 0.06, 1.15)
 			# Recoil back to charge distance for next cycle
 			var back_dir := (cur_pos - base_pos)
 			back_dir.y = 0.0
@@ -346,6 +370,71 @@ func _sync_state_visuals() -> void:
 		_telegraph_node.visible = (state == BossState.WINDUP)
 	if _stun_halo != null:
 		_stun_halo.visible = (state == BossState.STUNNED)
+	if _visuals != null and state != BossState.DEFEATED:
+		_visuals.rotation.x = 0.0
+	if _contact_shadow != null:
+		_contact_shadow.visible = (state != BossState.DEFEATED)
+
+	match state:
+		BossState.INTRO:
+			_play_anim(ANIM_ROAR, 0.1, 0.9)
+		BossState.APPROACH:
+			_play_anim(ANIM_WALK, 0.14, 1.0)
+		BossState.WINDUP:
+			_play_anim(ANIM_ROAR, 0.08, 1.35)
+		BossState.CHARGE:
+			_play_anim(ANIM_RAM, 0.06, 1.25)
+		BossState.STUNNED:
+			if _anim_player != null:
+				_anim_player.pause()
+		BossState.RECOVERING:
+			_play_anim(ANIM_ROAR, 0.1, 1.15)
+		BossState.DEFEATED:
+			if _anim_player != null:
+				_anim_player.stop()
+			if _visuals != null:
+				_visuals.rotation.x = -PI * 0.45
+
+
+func _resolve_model_components() -> void:
+	if _model_root == null:
+		return
+	_anim_player = _model_root.find_child("AnimationPlayer", true, false) as AnimationPlayer
+	_skeleton = _model_root.find_child("Skeleton3D", true, false) as Skeleton3D
+	if _skeleton != null:
+		_root_bone_idx = _skeleton.find_bone("Root")
+	if _anim_player != null and _anim_player.has_animation(ANIM_WALK):
+		var walk_anim := _anim_player.get_animation(ANIM_WALK)
+		if walk_anim != null:
+			walk_anim.loop_mode = Animation.LOOP_LINEAR
+	VisualPolish.polish_character_materials(_model_root, 0.34, 0.30, Color(1.04, 1.02, 1.04, 1.0))
+
+
+func _build_grounding_visuals() -> void:
+	if _contact_shadow == null:
+		_contact_shadow = VisualPolish.create_contact_shadow(1.55, 0.58, Color(0.04, 0.035, 0.06, 1.0), "BossContactShadow")
+		_contact_shadow.position.y = 0.02
+		add_child(_contact_shadow)
+
+
+func _play_anim(anim_name: StringName, blend: float = 0.12, speed_sc: float = 1.0) -> void:
+	if _anim_player == null or not _anim_player.has_animation(anim_name):
+		return
+	_anim_player.speed_scale = speed_sc
+	if anim_name == ANIM_WALK:
+		if _anim_player.current_animation != String(anim_name) or not _anim_player.is_playing():
+			_anim_player.play(anim_name, blend)
+	else:
+		_anim_player.stop()
+		_anim_player.play(anim_name, blend)
+
+
+func _lock_root_horizontal_motion() -> void:
+	if _skeleton == null or _root_bone_idx < 0:
+		return
+	var p := _skeleton.get_bone_pose_position(_root_bone_idx)
+	if absf(p.x) > 0.0001 or absf(p.z) > 0.0001:
+		_skeleton.set_bone_pose_position(_root_bone_idx, Vector3(0.0, p.y, 0.0))
 
 
 func _sync_crown_visuals() -> void:
