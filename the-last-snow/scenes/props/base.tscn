@@ -1,0 +1,110 @@
+[gd_scene load_steps=11 format=3]
+
+[ext_resource type="Script" path="res://scripts/world/base.gd" id="1_base_script"]
+
+[sub_resource type="StandardMaterial3D" id="Mat_CastleBody"]
+albedo_color = Color(0.84, 0.77, 0.65, 1)
+roughness = 0.75
+
+[sub_resource type="StandardMaterial3D" id="Mat_CastleRoof"]
+albedo_color = Color(0.658824, 0.231373, 0.25098, 1)
+roughness = 0.55
+
+[sub_resource type="StandardMaterial3D" id="Mat_CastleGold"]
+albedo_color = Color(0.831373, 0.67451, 0.384314, 1)
+metallic = 0.35
+roughness = 0.4
+
+[sub_resource type="BoxMesh" id="Mesh_Keep"]
+size = Vector3(2.2, 1.8, 2.2)
+
+[sub_resource type="CylinderMesh" id="Mesh_Tower"]
+top_radius = 0.38
+bottom_radius = 0.42
+height = 2.4
+
+[sub_resource type="CylinderMesh" id="Mesh_Roof"]
+top_radius = 0.02
+bottom_radius = 0.52
+height = 0.9
+
+[sub_resource type="BoxMesh" id="Mesh_Flag"]
+size = Vector3(0.6, 0.35, 0.06)
+
+[sub_resource type="BoxShape3D" id="Shape_CastleBody"]
+size = Vector3(2.4, 2.2, 2.4)
+
+[sub_resource type="CylinderShape3D" id="Shape_AttackZone"]
+radius = 1.9
+height = 1.5
+
+[node name="Base" type="Node3D"]
+script = ExtResource("1_base_script")
+
+[node name="Visuals" type="Node3D" parent="."]
+
+[node name="Keep" type="MeshInstance3D" parent="Visuals"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.9, 0)
+mesh = SubResource("Mesh_Keep")
+surface_material_override/0 = SubResource("Mat_CastleBody")
+
+[node name="TowerNW" type="MeshInstance3D" parent="Visuals"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.05, 1.2, -1.05)
+mesh = SubResource("Mesh_Tower")
+surface_material_override/0 = SubResource("Mat_CastleBody")
+
+[node name="RoofNW" type="MeshInstance3D" parent="Visuals"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.05, 2.85, -1.05)
+mesh = SubResource("Mesh_Roof")
+surface_material_override/0 = SubResource("Mat_CastleRoof")
+
+[node name="TowerNE" type="MeshInstance3D" parent="Visuals"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.05, 1.2, -1.05)
+mesh = SubResource("Mesh_Tower")
+surface_material_override/0 = SubResource("Mat_CastleBody")
+
+[node name="RoofNE" type="MeshInstance3D" parent="Visuals"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.05, 2.85, -1.05)
+mesh = SubResource("Mesh_Roof")
+surface_material_override/0 = SubResource("Mat_CastleRoof")
+
+[node name="TowerSW" type="MeshInstance3D" parent="Visuals"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.05, 1.2, 1.05)
+mesh = SubResource("Mesh_Tower")
+surface_material_override/0 = SubResource("Mat_CastleBody")
+
+[node name="RoofSW" type="MeshInstance3D" parent="Visuals"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.05, 2.85, 1.05)
+mesh = SubResource("Mesh_Roof")
+surface_material_override/0 = SubResource("Mat_CastleRoof")
+
+[node name="TowerSE" type="MeshInstance3D" parent="Visuals"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.05, 1.2, 1.05)
+mesh = SubResource("Mesh_Tower")
+surface_material_override/0 = SubResource("Mat_CastleBody")
+
+[node name="RoofSE" type="MeshInstance3D" parent="Visuals"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.05, 2.85, 1.05)
+mesh = SubResource("Mesh_Roof")
+surface_material_override/0 = SubResource("Mat_CastleRoof")
+
+[node name="SpireFlag" type="MeshInstance3D" parent="Visuals"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.3, 2.55, 0)
+mesh = SubResource("Mesh_Flag")
+surface_material_override/0 = SubResource("Mat_CastleGold")
+
+[node name="StaticBody3D" type="StaticBody3D" parent="."]
+collision_layer = 1
+collision_mask = 0
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="StaticBody3D"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.1, 0)
+shape = SubResource("Shape_CastleBody")
+
+[node name="AttackZone" type="Area3D" parent="."]
+collision_layer = 32
+collision_mask = 4
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="AttackZone"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.75, 0)
+shape = SubResource("Shape_AttackZone")
