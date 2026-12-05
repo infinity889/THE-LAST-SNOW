@@ -107,17 +107,23 @@ func play_sfx(sfx_name: StringName, pitch_scale: float = 1.0, min_cooldown: floa
 
 
 func _build_players() -> void:
+	var music_bus := &"Music" if AudioServer.get_bus_index(&"Music") != -1 else &"Master"
+	var sfx_bus := &"SFX" if AudioServer.get_bus_index(&"SFX") != -1 else &"Master"
+
 	_music_player = AudioStreamPlayer.new()
 	_music_player.name = "MusicPlayer"
+	_music_player.bus = music_bus
 	add_child(_music_player)
 
 	_wind_player = AudioStreamPlayer.new()
 	_wind_player.name = "WindAmbientPlayer"
+	_wind_player.bus = sfx_bus
 	add_child(_wind_player)
 
 	for i in range(8):
 		var sp := AudioStreamPlayer.new()
 		sp.name = "SfxPlayer_%d" % i
+		sp.bus = sfx_bus
 		add_child(sp)
 		_sfx_players.append(sp)
 
@@ -137,11 +143,16 @@ func _synthesize_bank() -> void:
 	_sfx_bank[&"war_drum"] = _make_sweep(130.0, 52.0, 0.28, 0.52)
 	_sfx_bank[&"mouse_step"] = _make_click(420.0, 0.04, 0.22)
 	_sfx_bank[&"snow_crunch"] = _make_filtered_noise(0.11, 0.26, 0.35)
+	_sfx_bank[&"snow_pack"] = _make_filtered_noise(0.09, 0.20, 0.45)
+	_sfx_bank[&"wood_joint_click"] = _make_click(520.0, 0.032, 0.16)
 	_sfx_bank[&"snowball_launch"] = _make_sweep(390.0, 165.0, 0.22, 0.42)
 	_sfx_bank[&"snowball_hit"] = _make_sweep(205.0, 68.0, 0.19, 0.55)
 	_sfx_bank[&"snowball_scatter"] = _make_filtered_noise(0.24, 0.34, 0.42)
 	_sfx_bank[&"wind_gust"] = _make_filtered_noise(1.1, 0.32, 0.12)
 	_sfx_bank[&"castle_hit"] = _make_sweep(165.0, 62.0, 0.25, 0.52)
+	_sfx_bank[&"boss_roar"] = _make_sweep(195.0, 58.0, 0.72, 0.62)
+	_sfx_bank[&"boss_stun"] = _make_tone_seq([659.25, 880.0, 1174.66], 0.08, 0.44)
+	_sfx_bank[&"victory"] = _make_tone_seq([523.25, 659.25, 783.99, 1046.5], 0.16, 0.46)
 	_sfx_bank[&"defeat"] = _make_tone_seq([329.63, 293.66, 261.63, 220.0], 0.26, 0.42)
 
 
