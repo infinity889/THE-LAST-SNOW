@@ -4,10 +4,10 @@ render_mode unshaded, depth_draw_never, cull_disabled, fog_disabled;
 // Lightweight Victorian winter-night radial gradient backdrop for the miniature diorama.
 // Uses SCREEN_UV so it renders cleanly behind an Orthographic GameplayCamera in GL Compatibility.
 
-uniform vec3 center_color : source_color = vec3(0.095, 0.138, 0.230);
-uniform vec3 mid_color : source_color = vec3(0.052, 0.080, 0.152);
-uniform vec3 edge_color : source_color = vec3(0.024, 0.038, 0.082);
-uniform vec3 warm_accent : source_color = vec3(0.16, 0.095, 0.06);
+uniform vec3 center_color : source_color = vec3(0.078, 0.114, 0.180);
+uniform vec3 mid_color : source_color = vec3(0.063, 0.094, 0.153);
+uniform vec3 edge_color : source_color = vec3(0.036, 0.055, 0.098);
+uniform vec3 warm_accent : source_color = vec3(0.14, 0.095, 0.065);
 
 float hash21(vec2 p) {
 	p = fract(p * vec2(123.34, 456.21));

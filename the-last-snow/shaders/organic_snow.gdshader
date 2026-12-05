@@ -13,14 +13,14 @@ uniform vec2 grid_texel_size = vec2(0.01515, 0.01852);
 uniform vec4 arena_bounds = vec4(-16.5, -13.5, 33.0, 27.0); // xy = min_xz, zw = size_xz
 
 uniform float max_thickness : hint_range(0.05, 0.35) = 0.18;
-uniform float slope_normal_strength : hint_range(0.2, 5.0) = 2.65;
-uniform float drift_normal_strength : hint_range(0.0, 1.5) = 0.42;
-uniform float micro_normal_strength : hint_range(0.0, 0.5) = 0.16;
+uniform float slope_normal_strength : hint_range(0.2, 5.0) = 2.85;
+uniform float drift_normal_strength : hint_range(0.0, 1.5) = 0.62;
+uniform float micro_normal_strength : hint_range(0.0, 0.5) = 0.22;
 
-// Physically balanced snow albedos (avoid clipping to flat #FFFFFF under combined room lights)
-uniform vec3 snow_crest_color : source_color = vec3(0.83, 0.865, 0.91);
-uniform vec3 snow_shadow_tint : source_color = vec3(0.60, 0.70, 0.83);
-uniform vec3 snow_edge_tint : source_color = vec3(0.71, 0.78, 0.875);
+// Natural winter snow albedos (soft cool-white #E4EBF2 / #DDE8F0 with subtle neutral blue-grey hollows)
+uniform vec3 snow_crest_color : source_color = vec3(0.84, 0.875, 0.91);
+uniform vec3 snow_shadow_tint : source_color = vec3(0.64, 0.70, 0.78);
+uniform vec3 snow_edge_tint : source_color = vec3(0.76, 0.81, 0.865);
 
 varying vec2 v_world_xz;
 varying float v_height;
@@ -89,21 +89,21 @@ void fragment() {
 	float heat = s.a;
 
 	// Blend smoothed and raw snow depth so neighboring cells fuse into one continuous blanket
-	// while carved snowball trails stay clean and readable.
-	float coverage = mix(smooth1, raw_d, 0.34);
+	// while carved snowball trails stay clean and readable without visible grid stair-steps.
+	float coverage = mix(mix(smooth1, smooth2, 0.35), raw_d, 0.24);
 
 	// Multi-scale organic boundary breakup (only active where snow is present)
 	float n_drift = eval_drift_wave(v_world_xz);
-	float n_mid = fbm2(v_world_xz * 1.65 + vec2(4.2, -3.1));
-	float n_fine = value_noise(v_world_xz * 6.2);
-	float n_grain = value_noise(v_world_xz * 19.0);
+	float n_mid = fbm2(v_world_xz * 1.45 + vec2(4.2, -3.1));
+	float n_fine = value_noise(v_world_xz * 5.4);
+	float n_grain = value_noise(v_world_xz * 17.0);
 
-	float organic_offset = (n_mid - 0.5) * 0.23 + (n_fine - 0.5) * 0.11;
-	float presence_gate = smoothstep(0.02, 0.24, coverage);
+	float organic_offset = (n_mid - 0.5) * 0.28 + (n_fine - 0.5) * 0.13;
+	float presence_gate = smoothstep(0.02, 0.26, coverage);
 	float eff_cov = coverage + organic_offset * presence_gate;
 
 	// Clean yet softly feathered irregular snow edge revealing herringbone parquet
-	float alpha_mask = smoothstep(0.085, 0.175, eff_cov);
+	float alpha_mask = smoothstep(0.075, 0.215, eff_cov);
 	if (alpha_mask < 0.01) {
 		discard;
 	}
@@ -143,27 +143,30 @@ void fragment() {
 	NORMAL = normalize((VIEW_MATRIX * vec4(n_world, 0.0)).xyz);
 
 	// Sculpted snow color gradation:
-	// - Crisp winter white on deep drift crests
-	// - Natural cool pale blue-grey in hollows, bevel slopes, and thinner snow
-	float depth_t = smoothstep(0.12, 0.78, mix(smooth1, smooth2, 0.45));
-	float slope_amt = clamp(length(vec2(dh_dx, dh_dz)) * 2.8, 0.0, 1.0);
+	// - Soft natural winter white on deep drift crests
+	// - Neutral cool-grey in hollows, bevel slopes, and thinner snow
+	float depth_t = smoothstep(0.10, 0.80, mix(smooth1, smooth2, 0.45));
+	float slope_amt = clamp(length(vec2(dh_dx, dh_dz)) * 2.9, 0.0, 1.0);
 	float hollow_amt = clamp(1.0 - n_drift, 0.0, 1.0);
 
 	vec3 base_col = mix(snow_edge_tint, snow_crest_color, depth_t);
-	base_col = mix(base_col, snow_shadow_tint, slope_amt * 0.48 + hollow_amt * 0.26);
+	base_col = mix(base_col, snow_shadow_tint, slope_amt * 0.46 + hollow_amt * 0.30);
+
+	// Powdery micro-variation so snow never reads as flat painted plastic in first-person
+	base_col *= mix(0.955, 1.03, n_grain * 0.65 + n_fine * 0.35);
 
 	// Subtle ambient grounding right where the snow shoulder meets the parquet floor
-	float edge_ao = mix(0.84, 1.0, smoothstep(0.09, 0.34, eff_cov));
+	float edge_ao = mix(0.82, 1.0, smoothstep(0.08, 0.38, eff_cov));
 	base_col *= edge_ao;
 
 	// Subtle dampened slush transition only where actively heated near the fireplace
 	float melt_damp = clamp(heat * (1.0 - depth_t * 0.50), 0.0, 0.65);
-	base_col = mix(base_col, vec3(0.68, 0.72, 0.78), melt_damp * 0.28);
+	base_col = mix(base_col, vec3(0.68, 0.72, 0.77), melt_damp * 0.28);
 
 	ALBEDO = base_col;
 	METALLIC = 0.0;
-	ROUGHNESS = clamp(mix(0.92, 0.84, n_grain) - melt_damp * 0.26, 0.58, 0.95);
-	SPECULAR = 0.20 + melt_damp * 0.14;
+	ROUGHNESS = clamp(mix(0.95, 0.89, n_grain) - melt_damp * 0.24, 0.64, 0.96);
+	SPECULAR = 0.14 + melt_damp * 0.12;
 	EMISSION = vec3(0.0);
 	ALPHA = alpha_mask;
 }
