@@ -1,0 +1,46 @@
+[gd_scene load_steps=7 format=3]
+
+[ext_resource type="Script" path="res://scripts/snow/snow_wall.gd" id="1_wall_script"]
+
+[sub_resource type="BoxShape3D" id="Shape_Wall"]
+size = Vector3(1.9, 1.1, 0.78)
+
+[sub_resource type="StandardMaterial3D" id="Mat_WallIceBlue"]
+albedo_color = Color(0.8, 0.9, 0.98, 1)
+roughness = 0.72
+
+[sub_resource type="StandardMaterial3D" id="Mat_WallTop"]
+albedo_color = Color(0.94, 0.98, 1, 1)
+roughness = 0.88
+
+[sub_resource type="BoxMesh" id="Mesh_WallBlockSide"]
+size = Vector3(0.62, 0.88, 0.72)
+
+[sub_resource type="BoxMesh" id="Mesh_WallBlockCenter"]
+size = Vector3(0.72, 1.05, 0.78)
+
+[node name="SnowWall" type="StaticBody3D"]
+collision_layer = 8
+collision_mask = 0
+script = ExtResource("1_wall_script")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.55, 0)
+shape = SubResource("Shape_Wall")
+
+[node name="Visuals" type="Node3D" parent="."]
+
+[node name="BlockLeft" type="MeshInstance3D" parent="Visuals"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -0.62, 0.44, 0)
+mesh = SubResource("Mesh_WallBlockSide")
+surface_material_override/0 = SubResource("Mat_WallIceBlue")
+
+[node name="BlockCenter" type="MeshInstance3D" parent="Visuals"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.525, 0)
+mesh = SubResource("Mesh_WallBlockCenter")
+surface_material_override/0 = SubResource("Mat_WallTop")
+
+[node name="BlockRight" type="MeshInstance3D" parent="Visuals"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0.62, 0.44, 0)
+mesh = SubResource("Mesh_WallBlockSide")
+surface_material_override/0 = SubResource("Mat_WallIceBlue")
