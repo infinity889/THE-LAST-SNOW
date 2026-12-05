@@ -61,6 +61,8 @@ func set_melting_active(active: bool) -> void:
 		if active:
 			if _parlor.has_method("set_fireplace_heat_level"):
 				_parlor.call("set_fireplace_heat_level", current_fuel_level)
+			if _parlor.has_method("set_heat_zone_visual_radius"):
+				_parlor.call("set_heat_zone_visual_radius", get_current_heat_radius())
 			if _parlor.has_method("set_heat_ring_visible"):
 				_parlor.call("set_heat_ring_visible", true)
 		else:
@@ -91,8 +93,11 @@ func add_fuel(amount: float) -> void:
 	if amount <= 0.0:
 		return
 	current_fuel_level = clampf(current_fuel_level + amount, 0.0, 1.0)
-	if _parlor != null and _parlor.has_method("set_fireplace_heat_level"):
-		_parlor.call("set_fireplace_heat_level", current_fuel_level)
+	if _parlor != null:
+		if _parlor.has_method("set_fireplace_heat_level"):
+			_parlor.call("set_fireplace_heat_level", current_fuel_level)
+		if _parlor.has_method("set_heat_zone_visual_radius"):
+			_parlor.call("set_heat_zone_visual_radius", get_current_heat_radius())
 	fuel_changed.emit(current_fuel_level, get_current_heat_radius())
 
 
@@ -102,8 +107,11 @@ func _process(delta: float) -> void:
 
 	if current_fuel_level > 0.0 and fuel_decay_per_second > 0.0:
 		current_fuel_level = maxf(0.0, current_fuel_level - fuel_decay_per_second * delta)
-		if _parlor != null and _parlor.has_method("set_fireplace_heat_level"):
-			_parlor.call("set_fireplace_heat_level", current_fuel_level)
+		if _parlor != null:
+			if _parlor.has_method("set_fireplace_heat_level"):
+				_parlor.call("set_fireplace_heat_level", current_fuel_level)
+			if _parlor.has_method("set_heat_zone_visual_radius"):
+				_parlor.call("set_heat_zone_visual_radius", get_current_heat_radius())
 
 	_tick_accum += delta
 	var step := maxf(0.05, tick_interval)

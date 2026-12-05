@@ -10,6 +10,13 @@ signal mode_changed(is_gameplay_mode: bool)
 signal window_state_changed(is_broken: bool)
 signal snow_globe_state_changed(is_broken: bool)
 
+const VisualPolish := preload("res://scripts/visuals/visual_polish_helper.gd")
+const DIORAMA_BACKDROP_SHADER := preload("res://shaders/diorama_backdrop.gdshader")
+const HEAT_ZONE_RING_SHADER := preload("res://shaders/heat_zone_ring.gdshader")
+
+const GAMEPLAY_CAM_BASE_POS := Vector3(-28.4, 33.6, 28.4)
+const GAMEPLAY_CAM_BASE_TARGET := Vector3(0.0, 0.55, 0.0)
+
 const REQUIRED_MARKERS: Array[String] = [
 	"Player_Spawn",
 	"Nutcracker_Intro_Position",
@@ -40,16 +47,16 @@ const REQUIRED_MARKERS: Array[String] = [
 @export var start_castle_lights_enabled: bool = true
 
 @export_group("Fireplace Heat Lighting")
-@export var fireplace_base_energy: float = 2.6
-@export var fireplace_max_energy: float = 7.5
-@export var fireplace_base_range: float = 11.0
-@export var fireplace_max_range: float = 21.0
-@export var fireplace_base_emission: float = 4.5
-@export var fireplace_max_emission: float = 11.5
+@export var fireplace_base_energy: float = 3.1
+@export var fireplace_max_energy: float = 7.8
+@export var fireplace_base_range: float = 12.5
+@export var fireplace_max_range: float = 21.5
+@export var fireplace_base_emission: float = 4.2
+@export var fireplace_max_emission: float = 10.5
 
 @export_group("Emissive Intensities")
-@export var tree_lights_on_emission: float = 5.2
-@export var castle_windows_on_emission: float = 5.2
+@export var tree_lights_on_emission: float = 3.8
+@export var castle_windows_on_emission: float = 3.6
 
 @onready var room_model: Node3D = $Environment/RoomModel
 @onready var gameplay_camera: Camera3D = $Cameras/GameplayCamera
@@ -64,12 +71,23 @@ const REQUIRED_MARKERS: Array[String] = [
 @onready var entities_container: Node3D = $Entities
 
 # Base lighting energies captured at startup for clean intro/gameplay scaling
-var _base_castle_light_energy: float = 1.15
-var _base_christmas_light_energy: float = 1.5
-var _base_globe_light_energy: float = 1.4
-var _base_globe_light_range: float = 9.0
-var _base_window_moon_energy: float = 1.9
+var _base_castle_light_energy: float = 1.35
+var _base_christmas_light_energy: float = 2.1
+var _base_globe_light_energy: float = 1.2
+var _base_globe_light_range: float = 8.2
+var _base_window_moon_energy: float = 2.15
+var _fireplace_base_pos: Vector3 = Vector3(13.2, 1.65, 4.6)
+var _fireplace_target_energy: float = 3.1
+var _fireplace_target_emission: float = 4.2
+var _tree_light_level: float = 1.0
+var _atmosphere_time: float = 0.0
+var _cam_follow_offset: Vector3 = Vector3.ZERO
 var _heat_zone_ring: Node3D = null
+var _heat_zone_overlay: MeshInstance3D = null
+var _heat_zone_shader_mat: ShaderMaterial = null
+var _diorama_backdrop: MeshInstance3D = null
+var _window_moon_beam: MeshInstance3D = null
+var _globe_magic_particles: CPUParticles3D = null
 var _catapult_stone_initial_pos: Vector3 = Vector3.ZERO
 var _curtain_left_base_rot: Vector3 = Vector3.ZERO
 var _curtain_right_base_rot: Vector3 = Vector3.ZERO
@@ -156,12 +174,45 @@ func _ready() -> void:
 		_base_globe_light_range = snow_globe_light.omni_range
 	if window_moon_fill != null:
 		_base_window_moon_energy = window_moon_fill.light_energy
+	if fireplace_light != null:
+		_fireplace_base_pos = fireplace_light.position
 	_resolve_environment_nodes()
 	_disable_duplicate_imported_proxies()
 	_ensure_no_static_floor_snow()
 	_setup_unique_emissive_materials()
+	_polish_room_materials()
 	_cache_markers()
+	_build_diorama_polish()
+	reset_gameplay_camera()
 	_apply_initial_states()
+
+
+func _process(delta: float) -> void:
+	_atmosphere_time += delta
+	# Subtle multi-frequency fireplace flicker (energy, ember emission, gentle position dance)
+	if fireplace_light != null:
+		var flicker := (
+			sin(_atmosphere_time * 7.3) * 0.055
+			+ sin(_atmosphere_time * 13.7 + 1.4) * 0.035
+			+ cos(_atmosphere_time * 3.9 + 0.6) * 0.03
+		)
+		var energy_scale := 1.0 + flicker * (1.0 + fireplace_heat_level * 0.35)
+		fireplace_light.light_energy = maxf(0.25, _fireplace_target_energy * energy_scale)
+		fireplace_light.position = _fireplace_base_pos + Vector3(
+			sin(_atmosphere_time * 5.2) * 0.05,
+			cos(_atmosphere_time * 6.8) * 0.04,
+			sin(_atmosphere_time * 4.4 + 1.1) * 0.05
+		)
+		if _fireplace_fire_material != null:
+			_fireplace_fire_material.emission_energy_multiplier = maxf(0.8, _fireplace_target_emission * (1.0 + flicker * 1.35))
+
+	# Gentle festive Christmas tree twinkle
+	if _tree_lights_material != null and _tree_light_level > 0.01:
+		var twinkle := 0.94 + 0.06 * sin(_atmosphere_time * 2.4) + 0.03 * cos(_atmosphere_time * 5.1)
+		_tree_lights_material.emission_energy_multiplier = tree_lights_on_emission * _tree_light_level * twinkle
+		if christmas_ambient_light != null:
+			var base_tree_e := lerpf(0.06, _base_christmas_light_energy, clampf(_tree_light_level, 0.0, 1.0))
+			christmas_ambient_light.light_energy = base_tree_e * (0.96 + 0.04 * sin(_atmosphere_time * 2.4))
 
 
 func _resolve_environment_nodes() -> void:
@@ -333,6 +384,8 @@ func set_cinematic_mode(switch_camera: bool = false) -> void:
 		walls_always_visible.visible = true
 	if walls_camera_occlusion != null:
 		walls_camera_occlusion.visible = true
+	if _diorama_backdrop != null:
+		_diorama_backdrop.visible = false
 	if switch_camera:
 		set_active_camera_intro()
 	mode_changed.emit(false)
@@ -346,9 +399,42 @@ func set_gameplay_mode(switch_camera: bool = false) -> void:
 		walls_always_visible.visible = true
 	if walls_camera_occlusion != null:
 		walls_camera_occlusion.visible = false
+	if _diorama_backdrop != null:
+		_diorama_backdrop.visible = true
 	if switch_camera:
 		set_active_camera_gameplay()
 	mode_changed.emit(true)
+
+
+func reset_gameplay_camera() -> void:
+	_cam_follow_offset = Vector3.ZERO
+	if gameplay_camera != null:
+		gameplay_camera.look_at_from_position(GAMEPLAY_CAM_BASE_POS, GAMEPLAY_CAM_BASE_TARGET, Vector3.UP)
+
+
+## Subtle constrained isometric camera follow keeping the Nutcracker comfortably framed
+## while always keeping the toy castle and all enemy entrances tactically readable.
+func update_gameplay_camera_follow(player_world_pos: Vector3, delta: float) -> void:
+	if gameplay_camera == null or not is_gameplay_mode:
+		return
+	if gameplay_camera.projection != Camera3D.PROJECTION_ORTHOGONAL:
+		if _diorama_backdrop != null:
+			_diorama_backdrop.visible = false
+		return
+	if _diorama_backdrop != null:
+		_diorama_backdrop.visible = true
+	var desired := Vector3(
+		clampf(player_world_pos.x * 0.20, -2.5, 2.5),
+		0.0,
+		clampf(player_world_pos.z * 0.18, -2.0, 2.0)
+	)
+	var blend := clampf(delta * 3.4, 0.0, 1.0)
+	_cam_follow_offset = _cam_follow_offset.lerp(desired, blend)
+	gameplay_camera.look_at_from_position(
+		GAMEPLAY_CAM_BASE_POS + _cam_follow_offset,
+		GAMEPLAY_CAM_BASE_TARGET + _cam_follow_offset,
+		Vector3.UP
+	)
 
 
 func set_active_camera_gameplay() -> void:
@@ -383,6 +469,8 @@ func set_window_intact() -> void:
 		window_glass_intact.visible = true
 	if window_glass_shards != null:
 		window_glass_shards.visible = false
+	if _window_moon_beam != null:
+		_window_moon_beam.visible = false
 	window_state_changed.emit(false)
 
 
@@ -394,6 +482,8 @@ func set_window_broken() -> void:
 		window_glass_intact.visible = false
 	if window_glass_shards != null:
 		window_glass_shards.visible = true
+	if _window_moon_beam != null:
+		_window_moon_beam.visible = true
 	window_state_changed.emit(true)
 
 
@@ -409,6 +499,8 @@ func set_snow_globe_intact() -> void:
 		globe_glass_broken.visible = false
 	if globe_shards != null:
 		globe_shards.visible = false
+	if _globe_magic_particles != null:
+		_globe_magic_particles.emitting = false
 	snow_globe_state_changed.emit(false)
 
 
@@ -424,6 +516,8 @@ func set_snow_globe_broken() -> void:
 		globe_glass_broken.visible = true
 	if globe_shards != null:
 		globe_shards.visible = true
+	if _globe_magic_particles != null:
+		_globe_magic_particles.emitting = true
 	snow_globe_state_changed.emit(true)
 
 
@@ -434,6 +528,7 @@ func set_tree_lights_enabled(enabled: bool) -> void:
 
 func set_tree_lights_intensity(normalized_intensity: float) -> void:
 	var clamped := clampf(normalized_intensity, 0.0, 1.5)
+	_tree_light_level = clamped
 	are_tree_lights_enabled = clamped > 0.01
 	if _tree_lights_material != null:
 		_tree_lights_material.emission_enabled = clamped > 0.001
@@ -461,16 +556,16 @@ func set_castle_lights_intensity(normalized_intensity: float) -> void:
 ## normalized_heat: 0.0 = base fireplace warmth, 1.0 = maximum sabotage heat.
 func set_fireplace_heat_level(normalized_heat: float) -> void:
 	fireplace_heat_level = clampf(normalized_heat, 0.0, 1.0)
+	_fireplace_target_energy = lerpf(fireplace_base_energy, fireplace_max_energy, fireplace_heat_level)
+	_fireplace_target_emission = lerpf(fireplace_base_emission, fireplace_max_emission, fireplace_heat_level)
 	if fireplace_light != null:
-		fireplace_light.light_energy = lerpf(fireplace_base_energy, fireplace_max_energy, fireplace_heat_level)
+		fireplace_light.light_energy = _fireplace_target_energy
 		fireplace_light.omni_range = lerpf(fireplace_base_range, fireplace_max_range, fireplace_heat_level)
 	if _fireplace_fire_material != null:
 		_fireplace_fire_material.emission_enabled = true
-		_fireplace_fire_material.emission_energy_multiplier = lerpf(
-			fireplace_base_emission,
-			fireplace_max_emission,
-			fireplace_heat_level
-		)
+		_fireplace_fire_material.emission_energy_multiplier = _fireplace_target_emission
+	if _heat_zone_shader_mat != null:
+		_heat_zone_shader_mat.set_shader_parameter("heat_level", fireplace_heat_level)
 
 
 func get_marker(marker_name: String) -> Node3D:
@@ -547,12 +642,16 @@ func reset_to_intro_state() -> void:
 
 func set_fireplace_intro_weak() -> void:
 	fireplace_heat_level = 0.0
+	_fireplace_target_energy = 0.85
+	_fireplace_target_emission = 1.6
 	if fireplace_light != null:
-		fireplace_light.light_energy = 0.75
+		fireplace_light.light_energy = _fireplace_target_energy
 		fireplace_light.omni_range = 6.8
 	if _fireplace_fire_material != null:
 		_fireplace_fire_material.emission_enabled = true
-		_fireplace_fire_material.emission_energy_multiplier = 1.6
+		_fireplace_fire_material.emission_energy_multiplier = _fireplace_target_emission
+	if _heat_zone_shader_mat != null:
+		_heat_zone_shader_mat.set_shader_parameter("heat_level", 0.0)
 
 
 func set_globe_magic_light(energy: float, range_val: float = -1.0) -> void:
@@ -563,7 +662,15 @@ func set_globe_magic_light(energy: float, range_val: float = -1.0) -> void:
 
 func set_heat_ring_visible(vis: bool) -> void:
 	if _heat_zone_ring != null:
-		_heat_zone_ring.visible = vis
+		_heat_zone_ring.visible = false
+	if _heat_zone_overlay != null:
+		_heat_zone_overlay.visible = vis
+
+
+func set_heat_zone_visual_radius(radius: float) -> void:
+	if _heat_zone_overlay != null:
+		var diam := maxf(1.5, radius * 2.0)
+		_heat_zone_overlay.scale = Vector3(diam, 1.0, diam)
 
 
 func set_curtain_gust(strength: float, phase: float) -> void:
@@ -610,3 +717,242 @@ func get_furniture_exclusion_zones() -> Array[Dictionary]:
 					"is_box": false,
 				})
 	return zones
+
+
+## Enhances imported GLB material response for GL Compatibility:
+## - Satin sheen on herringbone parquet floor
+## - Warmer, brighter antique brass reflections (compensating for dark night background)
+## - Controlled snow globe & build-slot inlay emission
+func _polish_room_materials() -> void:
+	if room_model == null:
+		return
+	var polished_mats: Dictionary = {}
+	var stack: Array[Node] = [room_model]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		for c in cur.get_children():
+			stack.append(c)
+		if not (cur is MeshInstance3D):
+			continue
+		var mi := cur as MeshInstance3D
+		if mi.mesh == null:
+			continue
+		for s in range(mi.mesh.get_surface_count()):
+			var mat := mi.get_active_material(s)
+			if not (mat is StandardMaterial3D):
+				continue
+			var sm := mat as StandardMaterial3D
+			var mname := sm.resource_name
+			if polished_mats.has(mname):
+				mi.set_surface_override_material(s, polished_mats[mname])
+				continue
+			var modified: StandardMaterial3D = null
+			if mname == "Mat_Parquet_Herringbone":
+				modified = sm.duplicate() as StandardMaterial3D
+				modified.roughness = 0.46
+				modified.metallic_specular = 0.56
+			elif mname == "Mat_Gold_Brass" or mname == "Mat_Antique_Brass":
+				modified = sm.duplicate() as StandardMaterial3D
+				modified.metallic = 0.64
+				modified.roughness = 0.34
+				modified.albedo_color = sm.albedo_color.lightened(0.14)
+			elif mname == "Mat_Gold_Inlay":
+				modified = sm.duplicate() as StandardMaterial3D
+				modified.emission_energy_multiplier = 0.28
+				modified.metallic = 0.55
+				modified.roughness = 0.40
+				modified.albedo_color = Color(0.72, 0.57, 0.32, 1.0)
+			elif mname == "Mat_Magic_Blue":
+				modified = sm.duplicate() as StandardMaterial3D
+				modified.emission_energy_multiplier = 2.1
+			elif mname == "Mat_Snow_Preview":
+				modified = sm.duplicate() as StandardMaterial3D
+				modified.emission_enabled = false
+				modified.roughness = 0.88
+				modified.albedo_color = Color(0.84, 0.89, 0.94, 1.0)
+			elif mname == "Mat_Cream_Wood":
+				modified = sm.duplicate() as StandardMaterial3D
+				modified.roughness = 0.68
+				modified.albedo_color = Color(0.92, 0.89, 0.84, 1.0)
+			elif mname == "Mat_Emissive_FairyLight":
+				modified = sm.duplicate() as StandardMaterial3D
+				modified.emission_energy_multiplier = 3.2
+			elif mname == "Mat_Emissive_Candle":
+				modified = sm.duplicate() as StandardMaterial3D
+				modified.emission_energy_multiplier = 3.4
+			if modified != null:
+				polished_mats[mname] = modified
+				mi.set_surface_override_material(s, modified)
+
+
+## Builds lightweight Compatibility-safe diorama presentation & grounding elements:
+## - Midnight gradient backdrop behind GameplayCamera
+## - Handcrafted dark-walnut diorama plinth under the 33x27 floor
+## - Grounded soft AO/contact shadows beneath Castle, Tree, Globe, and furniture
+## - Subtle readable fireplace heat danger ring shader
+## - Soft broken-window moonlight beam & controlled snow globe frost motes
+func _build_diorama_polish() -> void:
+	var polish_root := get_node_or_null("VisualPolish") as Node3D
+	if polish_root == null:
+		polish_root = Node3D.new()
+		polish_root.name = "VisualPolish"
+		add_child(polish_root)
+
+	if tree_star is MeshInstance3D:
+		var star_mi := tree_star as MeshInstance3D
+		if star_mi.mesh != null and star_mi.mesh.get_surface_count() > 0:
+			var star_mat := _duplicate_surface_material(star_mi, 0)
+			if star_mat != null:
+				star_mat.emission_enabled = true
+				star_mat.emission = Color(1.0, 0.82, 0.34, 1.0)
+				star_mat.emission_energy_multiplier = 2.4
+
+	# 1. Far-plane radial midnight winter-night backdrop attached to GameplayCamera
+	if _diorama_backdrop == null and gameplay_camera != null:
+		var bg_quad := QuadMesh.new()
+		bg_quad.size = Vector2(240.0, 160.0)
+		var bg_mat := ShaderMaterial.new()
+		bg_mat.shader = DIORAMA_BACKDROP_SHADER
+		bg_quad.material = bg_mat
+
+		_diorama_backdrop = MeshInstance3D.new()
+		_diorama_backdrop.name = "DioramaBackdrop"
+		_diorama_backdrop.mesh = bg_quad
+		_diorama_backdrop.position = Vector3(0.0, 0.0, -145.0)
+		_diorama_backdrop.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		gameplay_camera.add_child(_diorama_backdrop)
+
+	# 2. Handcrafted dark-walnut Victorian diorama plinth with antique brass trim
+	var plinth_box := BoxMesh.new()
+	plinth_box.size = Vector3(33.55, 0.56, 27.55)
+	var plinth_mat := StandardMaterial3D.new()
+	plinth_mat.albedo_color = Color(0.10, 0.068, 0.052, 1.0)
+	plinth_mat.roughness = 0.58
+	plinth_mat.metallic = 0.04
+	plinth_box.material = plinth_mat
+	var plinth := MeshInstance3D.new()
+	plinth.name = "DioramaPlinth"
+	plinth.mesh = plinth_box
+	plinth.position = Vector3(0.0, -0.29, 0.0)
+	plinth.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	polish_root.add_child(plinth)
+
+	var trim_box := BoxMesh.new()
+	trim_box.size = Vector3(33.72, 0.08, 27.72)
+	var trim_mat := StandardMaterial3D.new()
+	trim_mat.albedo_color = Color(0.62, 0.49, 0.26, 1.0)
+	trim_mat.roughness = 0.36
+	trim_mat.metallic = 0.55
+	trim_box.material = trim_mat
+	var plinth_trim := MeshInstance3D.new()
+	plinth_trim.name = "DioramaBrassTrim"
+	plinth_trim.mesh = trim_box
+	plinth_trim.position = Vector3(0.0, -0.54, 0.0)
+	plinth_trim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	polish_root.add_child(plinth_trim)
+
+	# 3. Grounded soft contact shadows beneath Toy Castle, Tree, Snow Globe & key furniture
+	var shadows_root := Node3D.new()
+	shadows_root.name = "StaticContactShadows"
+	polish_root.add_child(shadows_root)
+
+	var castle_shadow := VisualPolish.create_contact_shadow(2.7, 0.48, Color(0.04, 0.06, 0.12, 1.0), "CastleContactShadow")
+	castle_shadow.position = Vector3(0.0, 0.025, 0.0)
+	shadows_root.add_child(castle_shadow)
+
+	var shadow_specs: Array[Dictionary] = [
+		{"name": "TreeShadow", "pos": Vector3(-14.0, 0.015, 10.6), "sx": 2.9, "sz": 2.9, "op": 0.46},
+		{"name": "GlobeShadow", "pos": Vector3(-8.2, 0.015, 9.6), "sx": 2.15, "sz": 2.15, "op": 0.44},
+		{"name": "FireplaceShadow", "pos": Vector3(14.9, 0.015, 4.6), "sx": 2.4, "sz": 2.7, "op": 0.42},
+		{"name": "SofaShadow", "pos": Vector3(-9.2, 0.015, -12.3), "sx": 3.2, "sz": 1.45, "op": 0.42},
+		{"name": "ClockShadow", "pos": Vector3(-4.2, 0.015, -12.6), "sx": 1.35, "sz": 1.15, "op": 0.44},
+		{"name": "CabinetShadow", "pos": Vector3(2.8, 0.015, -12.55), "sx": 2.15, "sz": 1.25, "op": 0.42},
+		{"name": "ArmchairShadow", "pos": Vector3(8.2, 0.015, -12.15), "sx": 1.65, "sz": 1.45, "op": 0.40},
+		{"name": "ToyChestShadow", "pos": Vector3(0.0, 0.015, 13.0), "sx": 2.5, "sz": 1.2, "op": 0.40},
+	]
+	for spec in shadow_specs:
+		var cs := VisualPolish.create_contact_shadow(1.0, float(spec["op"]), Color(0.04, 0.06, 0.12, 1.0), String(spec["name"]))
+		cs.position = spec["pos"]
+		cs.scale = Vector3(float(spec["sx"]), 1.0, float(spec["sz"]))
+		shadows_root.add_child(cs)
+
+	# 4. Warm readable animated fireplace heat danger ring
+	if _heat_zone_overlay == null:
+		var heat_quad := PlaneMesh.new()
+		heat_quad.size = Vector2(1.0, 1.0)
+		_heat_zone_shader_mat = ShaderMaterial.new()
+		_heat_zone_shader_mat.shader = HEAT_ZONE_RING_SHADER
+		_heat_zone_shader_mat.set_shader_parameter("heat_level", fireplace_heat_level)
+		heat_quad.material = _heat_zone_shader_mat
+
+		_heat_zone_overlay = MeshInstance3D.new()
+		_heat_zone_overlay.name = "HeatZoneOverlay"
+		_heat_zone_overlay.mesh = heat_quad
+		_heat_zone_overlay.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var ho := get_marker_position("HeatZone_Origin")
+		if ho == Vector3.ZERO:
+			ho = Vector3(12.2, 0.0, 4.6)
+		_heat_zone_overlay.position = Vector3(ho.x, 0.022, ho.z)
+		_heat_zone_overlay.scale = Vector3(7.6, 1.0, 7.6)
+		polish_root.add_child(_heat_zone_overlay)
+		if _heat_zone_ring != null:
+			_heat_zone_ring.visible = false
+
+	# 5. Soft cold moonlight pool entering from the broken east window
+	if _window_moon_beam == null:
+		var beam_plane := PlaneMesh.new()
+		beam_plane.size = Vector2(7.6, 5.2)
+		var beam_mat := StandardMaterial3D.new()
+		beam_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		beam_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		beam_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		beam_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+		beam_mat.albedo_texture = VisualPolish.get_contact_shadow_texture()
+		beam_mat.albedo_color = Color(0.42, 0.68, 1.0, 0.14)
+		beam_plane.material = beam_mat
+
+		_window_moon_beam = MeshInstance3D.new()
+		_window_moon_beam.name = "WindowMoonPool"
+		_window_moon_beam.mesh = beam_plane
+		var wz := get_marker_position("Snow_Accumulation_Zone")
+		if wz == Vector3.ZERO:
+			wz = Vector3(13.2, 0.0, -5.2)
+		_window_moon_beam.position = Vector3(wz.x - 0.6, 0.024, wz.z + 0.5)
+		_window_moon_beam.rotation.y = deg_to_rad(18.0)
+		_window_moon_beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		polish_root.add_child(_window_moon_beam)
+
+	# 6. Controlled magical cyan frost motes rising subtly from the broken snow globe
+	if _globe_magic_particles == null:
+		var mote_mesh := SphereMesh.new()
+		mote_mesh.radius = 0.032
+		mote_mesh.height = 0.064
+		mote_mesh.radial_segments = 6
+		mote_mesh.rings = 3
+		var mote_mat := StandardMaterial3D.new()
+		mote_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mote_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mote_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		mote_mat.albedo_color = Color(0.45, 0.86, 1.0, 0.62)
+		mote_mesh.material = mote_mat
+
+		_globe_magic_particles = CPUParticles3D.new()
+		_globe_magic_particles.name = "GlobeAmbientMagic"
+		_globe_magic_particles.amount = 16
+		_globe_magic_particles.lifetime = 2.4
+		_globe_magic_particles.preprocess = 0.8
+		_globe_magic_particles.mesh = mote_mesh
+		_globe_magic_particles.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
+		_globe_magic_particles.emission_sphere_radius = 0.95
+		_globe_magic_particles.direction = Vector3(0.0, 1.0, 0.0)
+		_globe_magic_particles.spread = 38.0
+		_globe_magic_particles.gravity = Vector3(0.0, 0.08, 0.0)
+		_globe_magic_particles.initial_velocity_min = 0.22
+		_globe_magic_particles.initial_velocity_max = 0.55
+		_globe_magic_particles.scale_amount_min = 0.55
+		_globe_magic_particles.scale_amount_max = 1.1
+		var go := get_marker_position("SnowGlobe_Magic_Origin")
+		if go == Vector3.ZERO:
+			go = Vector3(-8.2, 1.45, 9.6)
+		_globe_magic_particles.position = go + Vector3(0.0, 0.15, 0.0)
+		polish_root.add_child(_globe_magic_particles)

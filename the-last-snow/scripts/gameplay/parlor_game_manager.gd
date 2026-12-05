@@ -307,6 +307,9 @@ func _process(delta: float) -> void:
 	if not _initialized or not is_gameplay_active():
 		return
 
+	if parlor != null and player != null and parlor.has_method("update_gameplay_camera_follow"):
+		parlor.update_gameplay_camera_follow(player.global_position, delta)
+
 	# Process staggered enemy spawns (from tutorial test group)
 	if not _pending_spawn_queue.is_empty():
 		var still_waiting: Array[Dictionary] = []
@@ -354,13 +357,14 @@ func spawn_mouse_soldier(route_name: String, tutorial_mode: bool = false) -> Mou
 
 func _on_intro_finished(_was_skipped: bool) -> void:
 	_set_state(GameState.TUTORIAL)
+	if parlor != null and parlor.has_method("reset_gameplay_camera"):
+		parlor.reset_gameplay_camera()
 	player.set_controls_enabled(true)
 	hud.set_hud_visible(true)
 	hud.set_pause_visible(false)
 	hud.set_defeat_visible(false)
 	hud.update_castle_health(castle_health.current_hp, castle_health.max_hp)
 	hud.update_snowball(0.0, 100.0, 1.0, false)
-	hud.show_toast("Защитите игрушечный замок!", 2.8)
 	tutorial_controller.start_tutorial()
 
 
