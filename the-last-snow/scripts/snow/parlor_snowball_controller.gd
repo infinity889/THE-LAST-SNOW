@@ -1,10 +1,11 @@
 class_name ParlorSnowballController
 extends Node3D
 
-## Manages the Nutcracker's physically rolled snowball in world space:
-## creating from real floor snow, rolling & growing smoothly while moving,
-## conserving snow 1:1 with SnowGridSystem, releasing/grabbing idle snowballs,
-## fireplace heat melting, obstacle validation, and launching projectiles.
+## Manages the Nutcracker's handheld snowballs in world space:
+## scooping real floor snow into compact hand-sized snowballs (up to max_snowballs),
+## conserving snow 1:1 with SnowGridSystem, melting held snow near the fireplace,
+## displaying a compact held snowball in 3rd-person view (hidden in FP where the
+## camera viewmodel renders the player's hands), and throwing 3D snowball projectiles.
 
 const SnowballProjectileScene := preload("res://scenes/snow/snowball_projectile.tscn")
 const VisualPolish := preload("res://scripts/visuals/visual_polish_helper.gd")
@@ -17,54 +18,42 @@ enum SnowballState {
 
 const EPSILON := 0.001
 
-signal snowball_changed(snow_amount: float, max_snow: float, state: SnowballState, speed_multiplier: float)
+signal snowball_changed(snowball_count: int, max_snowballs: int, state: SnowballState, speed_multiplier: float)
 signal snowball_created(initial_amount: float)
 signal snowball_launched(projectile: Node3D, launched_snow: float)
 signal snowball_feedback(message_key: StringName)
 
-@export_group("Capacity & Formulas")
-@export var max_snow_amount: float = 100.0
-@export var min_launch_snow: float = 5.0
-@export var starter_collect_amount: float = 6.0
-@export var min_snow_to_start: float = 1.2
-@export var min_radius: float = 0.24
-@export var max_radius: float = 0.92
-@export var slowdown_factor: float = 0.014
-@export var min_speed_multiplier: float = 0.35
+@export_group("Handheld Capacity & Snow Cost")
+@export var max_snowballs: int = 5
+@export var snow_per_ball: float = 8.0
+@export var min_snow_to_pickup: float = 2.0
+@export var handheld_world_radius: float = 0.16
+@export var slowdown_per_ball: float = 0.024
+@export var min_speed_multiplier: float = 0.85
 
-@export_group("Collection & Grabbing")
-@export var start_search_radius: float = 2.4
-@export var grab_idle_radius: float = 2.6
-@export var collect_tick_interval: float = 0.06
-@export var min_move_for_collection: float = 0.03
-@export var max_active_projectiles: int = 4
+@export_group("Pickup & Throwing")
+@export var pickup_search_radius: float = 2.6
+@export var throw_cooldown: float = 0.28
+@export var max_active_projectiles: int = 8
 
 var state: SnowballState = SnowballState.NONE
 var snow_amount: float = 0.0
-var idle_position: Vector3 = Vector3.ZERO
+var _ball_masses: Array[float] = []
 
 var _snow_grid: Node = null
 var _projectiles_root: Node = null
 var _arena_bounds: Rect2 = Rect2(-16.5, -13.5, 33.0, 27.0)
 
-var _visual_radius: float = 0.24
 var _ball_mesh: MeshInstance3D = null
-var _ball_shadow: MeshInstance3D = null
-var _roll_particles: CPUParticles3D = null
-var _collect_timer: float = 0.0
-var _moved_accum: float = 0.0
-var _last_ball_pos: Vector3 = Vector3.ZERO
+var _reserve_meshes: Array[MeshInstance3D] = []
 var _first_person_hold: bool = false
+var _throw_cooldown_timer: float = 0.0
+var _last_player_pos: Vector3 = Vector3.ZERO
 
 
-static func compute_speed_multiplier(amount: float, factor: float = 0.014, min_mult: float = 0.35) -> float:
-	var clamped := maxf(0.0, amount)
-	return clampf(1.0 / (1.0 + clamped * factor), min_mult, 1.0)
-
-
-static func compute_target_radius(amount: float, max_cap: float = 100.0, r_min: float = 0.24, r_max: float = 0.92) -> float:
-	var size_ratio := clampf(amount / maxf(1.0, max_cap), 0.0, 1.0)
-	return lerpf(r_min, r_max, pow(size_ratio, 1.0 / 3.0))
+static func compute_speed_multiplier(count: int, per_ball: float = 0.024, min_mult: float = 0.85) -> float:
+	var clamped := maxi(0, count)
+	return clampf(1.0 - float(clamped) * per_ball, min_mult, 1.0)
 
 
 func _ready() -> void:
@@ -83,25 +72,31 @@ func setup(snow_grid: Node, projectiles_root: Node, bounds: Rect2 = Rect2(-16.5,
 
 
 func is_holding() -> bool:
-	return state == SnowballState.HOLDING
+	return not _ball_masses.is_empty()
 
 
 func has_snowball_on_ground() -> bool:
-	return state == SnowballState.IDLE_ON_GROUND
+	return false
+
+
+func get_snowball_count() -> int:
+	return _ball_masses.size()
+
+
+func get_max_snowballs() -> int:
+	return max_snowballs
 
 
 func get_held_snow_amount() -> float:
-	return snow_amount if state == SnowballState.HOLDING else 0.0
+	return snow_amount if is_holding() else 0.0
 
 
 func get_speed_multiplier() -> float:
-	if state != SnowballState.HOLDING:
-		return 1.0
-	return compute_speed_multiplier(snow_amount, slowdown_factor, min_speed_multiplier)
+	return compute_speed_multiplier(_ball_masses.size(), slowdown_per_ball, min_speed_multiplier)
 
 
 func get_current_radius() -> float:
-	return compute_target_radius(snow_amount, max_snow_amount, min_radius, max_radius)
+	return handheld_world_radius
 
 
 func get_ball_world_position() -> Vector3:
@@ -111,141 +106,91 @@ func get_ball_world_position() -> Vector3:
 func reset() -> void:
 	state = SnowballState.NONE
 	snow_amount = 0.0
-	idle_position = Vector3.ZERO
-	_visual_radius = min_radius
-	_collect_timer = 0.0
-	_moved_accum = 0.0
+	_ball_masses.clear()
+	_throw_cooldown_timer = 0.0
 	_hide_visuals()
 	_emit_state()
 
 
-## E key interaction:
-## - NONE: grab nearby idle snowball, OR create a fresh snowball from real nearby snow.
-## - HOLDING: release the snowball onto the floor in front of the player.
-## - IDLE_ON_GROUND: grab it if within reach, or create a new one if far away (only if old is gone).
-func toggle_interact(player_pos: Vector3, player_forward: Vector3) -> bool:
-	var dir := _flat_dir(player_forward)
+## Helper for tests or scripted setups to place a specific number of snowballs directly into hands.
+func set_snowballs_for_test(count: int, mass_per_ball: float = -1.0) -> void:
+	var per_ball := snow_per_ball if mass_per_ball <= 0.0 else mass_per_ball
+	_ball_masses.clear()
+	var n := clampi(count, 0, max_snowballs)
+	for _i in range(n):
+		_ball_masses.append(per_ball)
+	_recompute_snow_state()
+	_sync_world_visuals(_last_player_pos, Vector3.FORWARD)
+	_emit_state()
 
-	if state == SnowballState.HOLDING:
-		if snow_amount <= EPSILON:
-			state = SnowballState.NONE
-			snow_amount = 0.0
-			_hide_visuals()
-			_emit_state()
-			return true
-		idle_position = _compute_validated_hold_pos(player_pos, dir)
-		state = SnowballState.IDLE_ON_GROUND
-		_set_world_pos(idle_position)
-		if _roll_particles != null:
-			_roll_particles.emitting = false
-		_emit_state()
-		return true
 
-	if state == SnowballState.IDLE_ON_GROUND:
-		var dist_to_idle := Vector2(player_pos.x - idle_position.x, player_pos.z - idle_position.z).length()
-		if dist_to_idle <= grab_idle_radius:
-			state = SnowballState.HOLDING
-			_last_ball_pos = _compute_validated_hold_pos(player_pos, dir)
-			_set_world_pos(_last_ball_pos)
-			_emit_state()
-			return true
-		snowball_feedback.emit(&"snowball_too_far")
+## E key interaction: scoop snow from the floor into the player's hands as a hand-sized snowball.
+func toggle_interact(player_pos: Vector3, player_forward: Vector3, silent_when_full: bool = false) -> bool:
+	return pickup_snowball(player_pos, player_forward, silent_when_full)
+
+
+func pickup_snowball(player_pos: Vector3, player_forward: Vector3, silent_when_full: bool = false) -> bool:
+	_last_player_pos = player_pos
+	if _ball_masses.size() >= max_snowballs:
+		if not silent_when_full:
+			snowball_feedback.emit(&"hands_full")
 		return false
 
-	# State == NONE: attempt to create a snowball by collecting real snow near the player
 	if _snow_grid == null or not is_instance_valid(_snow_grid):
 		return false
 
-	var check_pos := player_pos + dir * 0.9
-	var available := float(_snow_grid.call("get_snow_in_radius", check_pos, start_search_radius))
-	if available < min_snow_to_start:
-		available = float(_snow_grid.call("get_snow_in_radius", player_pos, start_search_radius))
+	var dir := _flat_dir(player_forward)
+	var check_pos := player_pos + dir * 0.95
+	var available := float(_snow_grid.call("get_snow_in_radius", check_pos, pickup_search_radius))
+	if available < min_snow_to_pickup:
+		available = float(_snow_grid.call("get_snow_in_radius", player_pos, pickup_search_radius))
 		check_pos = player_pos
 
-	if available < min_snow_to_start:
-		snowball_feedback.emit(&"no_snow_nearby")
+	if available < min_snow_to_pickup:
+		if not silent_when_full:
+			snowball_feedback.emit(&"no_snow_nearby")
 		return false
 
-	var gathered := float(_snow_grid.call("collect_snow_in_radius", check_pos, start_search_radius, minf(starter_collect_amount, max_snow_amount)))
+	var gathered := float(_snow_grid.call("collect_snow_in_radius", check_pos, pickup_search_radius, snow_per_ball))
 	if gathered <= EPSILON:
-		snowball_feedback.emit(&"no_snow_nearby")
+		if not silent_when_full:
+			snowball_feedback.emit(&"no_snow_nearby")
 		return false
 
-	snow_amount = gathered
-	_visual_radius = get_current_radius()
-	state = SnowballState.HOLDING
-	_collect_timer = 0.0
-	_moved_accum = 0.0
-	_last_ball_pos = _compute_validated_hold_pos(player_pos, dir)
-	_set_world_pos(_last_ball_pos)
-	_show_visuals()
+	_ball_masses.append(gathered)
+	_recompute_snow_state()
+	_sync_world_visuals(player_pos, dir)
+
 	if _snow_grid.has_method("spawn_snow_burst"):
-		_snow_grid.call("spawn_snow_burst", _last_ball_pos + Vector3(0.0, _visual_radius, 0.0), 0.7)
-	snowball_created.emit(snow_amount)
+		_snow_grid.call("spawn_snow_burst", Vector3(check_pos.x, 0.22, check_pos.z), 0.55)
+
+	snowball_created.emit(gathered)
 	_emit_state()
 	return true
 
 
-## Called each physics tick while player moves. Collects snow strictly while rolling!
-func update_snowball(player_pos: Vector3, facing_dir: Vector3, move_dir: Vector3, moved_distance: float, delta: float) -> float:
-	if state == SnowballState.NONE:
+## Called each physics tick to keep world-space hand position & cooldowns synced.
+## Does NOT auto-collect snow on the ground while moving.
+func update_snowball(player_pos: Vector3, facing_dir: Vector3, _move_dir: Vector3, _moved_distance: float, delta: float) -> float:
+	_last_player_pos = player_pos
+	if _throw_cooldown_timer > 0.0:
+		_throw_cooldown_timer = maxf(0.0, _throw_cooldown_timer - delta)
+
+	var dir := _flat_dir(facing_dir)
+	_set_world_pos(player_pos + dir * 0.45)
+
+	if not is_holding():
 		_hide_visuals()
 		return 0.0
 
-	if state == SnowballState.IDLE_ON_GROUND:
-		_set_world_pos(idle_position)
-		_smooth_visual_radius(delta)
-		if _roll_particles != null:
-			_roll_particles.emitting = false
-		return 0.0
-
-	var dir := _flat_dir(facing_dir)
-	var target_pos := _compute_validated_hold_pos(player_pos, dir)
-	var ball_step := Vector2(target_pos.x - _last_ball_pos.x, target_pos.z - _last_ball_pos.z).length()
-	_set_world_pos(target_pos)
-	_last_ball_pos = target_pos
-
-	# Rotate sphere according to actual movement direction
-	var roll_dir := _flat_dir(move_dir) if move_dir.length_squared() > 0.001 else dir
-	if _ball_mesh != null and moved_distance > 0.002:
-		var roll_axis := Vector3.UP.cross(roll_dir)
-		if roll_axis.length_squared() > 0.0001:
-			_ball_mesh.rotate(roll_axis.normalized(), moved_distance / maxf(0.18, _visual_radius))
-
-	_smooth_visual_radius(delta)
-
-	# Standing still must NEVER collect snow
-	var is_moving := moved_distance > 0.008 or ball_step > 0.01
-	var gathered := 0.0
-	if is_moving:
-		_moved_accum += maxf(moved_distance, ball_step * 0.7)
-		_collect_timer += delta
-		if _collect_timer >= collect_tick_interval and _moved_accum >= min_move_for_collection:
-			_collect_timer = 0.0
-			_moved_accum = 0.0
-			if _snow_grid != null and is_instance_valid(_snow_grid):
-				var headroom := maxf(0.0, max_snow_amount - snow_amount)
-				if headroom > EPSILON:
-					var collect_r := clampf(get_current_radius() * 1.15 + 0.38, 0.65, 1.55)
-					gathered = float(_snow_grid.call("collect_snow_in_radius", target_pos, collect_r, headroom))
-					if gathered > EPSILON:
-						snow_amount = minf(max_snow_amount, snow_amount + gathered)
-						_emit_state()
-	else:
-		_collect_timer = 0.0
-		_moved_accum = 0.0
-
-	if _roll_particles != null:
-		_roll_particles.emitting = is_moving and gathered > 0.0
-		_roll_particles.position = Vector3(0.0, 0.14, 0.0)
-
-	return gathered
+	_sync_world_visuals(player_pos, dir)
+	return 0.0
 
 
 func can_launch() -> bool:
-	if state != SnowballState.HOLDING:
+	if _ball_masses.is_empty():
 		return false
-	if snow_amount + EPSILON < min_launch_snow:
+	if _throw_cooldown_timer > EPSILON:
 		return false
 	if _projectiles_root != null and is_instance_valid(_projectiles_root):
 		var active := 0
@@ -257,170 +202,137 @@ func can_launch() -> bool:
 	return true
 
 
-func launch(player_pos: Vector3, aim_direction: Vector3) -> SnowballProjectile:
+func launch(spawn_pos: Vector3, aim_direction: Vector3, use_3d_arc: bool = true) -> SnowballProjectile:
 	if not can_launch():
 		return null
 
-	var dir := _flat_dir(aim_direction)
-	var spawn_pos := _compute_validated_hold_pos(player_pos, dir)
-	var launched_amount := snow_amount
+	var launched_amount: float = _ball_masses.pop_back()
+	_recompute_snow_state()
+	_throw_cooldown_timer = throw_cooldown
 
+	var dir := aim_direction.normalized() if aim_direction.length_squared() > 0.0001 else Vector3.FORWARD
 	var proj := SnowballProjectileScene.instantiate() as SnowballProjectile
 	if _projectiles_root != null and is_instance_valid(_projectiles_root):
 		_projectiles_root.add_child(proj)
-	proj.position = Vector3(spawn_pos.x, 0.0, spawn_pos.z)
+	proj.position = spawn_pos
 	if proj.is_inside_tree():
-		proj.global_position = Vector3(spawn_pos.x, 0.0, spawn_pos.z)
-	proj.launch_setup(launched_amount, dir, _snow_grid, _arena_bounds)
+		proj.global_position = spawn_pos
+	proj.launch_setup(launched_amount, dir, _snow_grid, _arena_bounds, -1.0, use_3d_arc)
 
-	snow_amount = 0.0
-	state = SnowballState.NONE
-	_visual_radius = min_radius
-	_hide_visuals()
+	if not is_holding():
+		_hide_visuals()
+	else:
+		_sync_world_visuals(_last_player_pos, _flat_dir(dir))
+
 	_emit_state()
 	snowball_launched.emit(proj, launched_amount)
 	return proj
 
 
-## Called by FireplaceHeatController when the held or idle snowball enters the heat zone.
+## Called by FireplaceHeatController when the player stands in the fireplace heat zone while holding snowballs.
 func apply_heat_melt(amount: float) -> float:
-	if amount <= EPSILON or state == SnowballState.NONE or snow_amount <= EPSILON:
+	if amount <= EPSILON or _ball_masses.is_empty():
 		return 0.0
-	var lost := minf(snow_amount, amount)
-	snow_amount = maxf(0.0, snow_amount - lost)
-	if snow_amount <= EPSILON:
-		lost += snow_amount
-		snow_amount = 0.0
-		state = SnowballState.NONE
+
+	var remaining_melt := amount
+	var total_lost := 0.0
+	while remaining_melt > EPSILON and not _ball_masses.is_empty():
+		var top_idx := _ball_masses.size() - 1
+		var top_mass := _ball_masses[top_idx]
+		if top_mass <= remaining_melt + EPSILON:
+			total_lost += top_mass
+			remaining_melt -= top_mass
+			_ball_masses.pop_back()
+		else:
+			_ball_masses[top_idx] = top_mass - remaining_melt
+			total_lost += remaining_melt
+			remaining_melt = 0.0
+
+	_recompute_snow_state()
+	if not is_holding():
 		_hide_visuals()
 	_emit_state()
-	return lost
+	return total_lost
 
 
 func set_first_person_hold(enabled: bool) -> void:
 	_first_person_hold = enabled
+	if enabled:
+		_hide_visuals()
+	elif is_holding():
+		_sync_world_visuals(_last_player_pos, Vector3.FORWARD)
 
 
-func _compute_validated_hold_pos(player_pos: Vector3, dir: Vector3) -> Vector3:
-	var r := get_current_radius()
-	var base_dist := 1.22 if _first_person_hold else 0.72
-	var min_safe := 0.85 if _first_person_hold else 0.45
-	var desired_dist := base_dist + r
-	var origin := Vector3(player_pos.x, 0.0, player_pos.z)
-	var target := origin + dir * desired_dist
-
-	# Validate space in front of player against walls & furniture (Layer 1)
-	if is_inside_tree() and get_world_3d() != null:
-		var space := get_world_3d().direct_space_state
-		if space != null:
-			var probe_y := maxf(0.38, r * 0.75)
-			var from := Vector3(origin.x, probe_y, origin.z)
-			var to := Vector3(target.x, probe_y, target.z) + dir * (r * 0.65)
-			var q := PhysicsRayQueryParameters3D.create(from, to, 1)
-			var hit := space.intersect_ray(q)
-			if not hit.is_empty():
-				var hp: Vector3 = hit["position"]
-				var hit_dist := Vector2(hp.x - origin.x, hp.z - origin.z).length()
-				var safe_dist := clampf(hit_dist - r * 0.78, min_safe, desired_dist)
-				target = origin + dir * safe_dist
-
-	# Clamp inside interior arena bounds
-	var pad := r + 0.25
-	target.x = clampf(target.x, _arena_bounds.position.x + pad, _arena_bounds.end.x - pad)
-	target.z = clampf(target.z, _arena_bounds.position.y + pad, _arena_bounds.end.y - pad)
-	return target
+func _recompute_snow_state() -> void:
+	var total := 0.0
+	for m in _ball_masses:
+		total += m
+	snow_amount = total
+	state = SnowballState.HOLDING if not _ball_masses.is_empty() else SnowballState.NONE
 
 
 func _ensure_visuals() -> void:
 	if _ball_mesh == null:
-		var sphere := SphereMesh.new()
-		sphere.radius = 0.5
-		sphere.height = 1.0
-		sphere.radial_segments = 20
-		sphere.rings = 14
-		sphere.material = VisualPolish.create_natural_snowball_material()
+		var compacted_ball := VisualPolish.create_compacted_snowball_mesh(0.5, 12, 18)
 
 		_ball_mesh = MeshInstance3D.new()
 		_ball_mesh.name = "HeldSnowballMesh"
-		_ball_mesh.mesh = sphere
+		_ball_mesh.mesh = compacted_ball
 		_ball_mesh.visible = false
 		_ball_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 		add_child(_ball_mesh)
 
-	if _ball_shadow == null:
-		_ball_shadow = VisualPolish.create_contact_shadow(0.55, 0.44, Color(0.06, 0.09, 0.17, 1.0), "SnowballShadow")
-		_ball_shadow.visible = false
-		add_child(_ball_shadow)
-
-	if _roll_particles == null:
-		var flake := SphereMesh.new()
-		flake.radius = 0.045
-		flake.height = 0.09
-		flake.radial_segments = 6
-		flake.rings = 4
-		var fmat := StandardMaterial3D.new()
-		fmat.albedo_color = Color(0.93, 0.96, 0.99, 0.92)
-		fmat.roughness = 0.90
-		fmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		flake.material = fmat
-
-		_roll_particles = CPUParticles3D.new()
-		_roll_particles.name = "SnowRollParticles"
-		_roll_particles.emitting = false
-		_roll_particles.amount = 14
-		_roll_particles.lifetime = 0.42
-		_roll_particles.mesh = flake
-		_roll_particles.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
-		_roll_particles.emission_sphere_radius = 0.28
-		_roll_particles.direction = Vector3(0.0, 1.0, 0.0)
-		_roll_particles.spread = 65.0
-		_roll_particles.gravity = Vector3(0.0, -7.0, 0.0)
-		_roll_particles.initial_velocity_min = 0.9
-		_roll_particles.initial_velocity_max = 2.2
-		add_child(_roll_particles)
+		_reserve_meshes.clear()
+		for i in range(4):
+			var rmesh := MeshInstance3D.new()
+			rmesh.name = "ReserveSnowball_%d" % i
+			rmesh.mesh = compacted_ball
+			rmesh.visible = false
+			rmesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			add_child(rmesh)
+			_reserve_meshes.append(rmesh)
 
 
-func _show_visuals() -> void:
+func _sync_world_visuals(player_pos: Vector3, dir: Vector3) -> void:
+	if _first_person_hold or not is_holding():
+		_hide_visuals()
+		return
+
+	var right := Vector3(-dir.z, 0.0, dir.x).normalized()
+	var hand_anchor := Vector3(player_pos.x, 0.0, player_pos.z) + dir * 0.50
+	_set_world_pos(hand_anchor)
+
+	var d := handheld_world_radius * 2.0
 	if _ball_mesh != null:
 		_ball_mesh.visible = true
-		_ball_mesh.scale = Vector3.ONE * (_visual_radius * 2.0)
-		_ball_mesh.position = Vector3(0.0, _visual_radius, 0.0)
-	_sync_shadow_visual(true)
+		_ball_mesh.scale = Vector3.ONE * d
+		# Active throwing snowball on the left hand when carrying 2+, or right hand when carrying 1
+		var side_offset := -0.16 if _ball_masses.size() >= 2 else 0.16
+		_ball_mesh.position = right * side_offset + Vector3(0.0, 0.96, 0.0)
+
+	# Show reserve snowballs cradled against the right side / belly in 3rd-person view
+	var reserve_count := maxi(0, _ball_masses.size() - 1)
+	var offsets := [
+		Vector3(0.16, 0.92, 0.02),
+		Vector3(0.11, 0.95, -0.05),
+		Vector3(0.20, 0.97, -0.04),
+		Vector3(0.14, 1.03, 0.00),
+	]
+	for i in range(_reserve_meshes.size()):
+		var rm := _reserve_meshes[i]
+		rm.visible = i < reserve_count
+		if rm.visible:
+			rm.scale = Vector3.ONE * (d * 0.78)
+			var off: Vector3 = offsets[i]
+			rm.position = right * off.x + dir * off.z + Vector3(0.0, off.y, 0.0)
 
 
 func _hide_visuals() -> void:
 	if _ball_mesh != null:
 		_ball_mesh.visible = false
-	if _ball_shadow != null:
-		_ball_shadow.visible = false
-	if _roll_particles != null:
-		_roll_particles.emitting = false
-
-
-func _smooth_visual_radius(delta: float) -> void:
-	if _ball_mesh == null:
-		return
-	var target_r := get_current_radius()
-	_visual_radius = lerpf(_visual_radius, target_r, clampf(delta * 10.0, 0.0, 1.0))
-	var vis := (state != SnowballState.NONE)
-	_ball_mesh.visible = vis
-	_ball_mesh.scale = Vector3.ONE * (_visual_radius * 2.0)
-	_ball_mesh.position = Vector3(0.0, _visual_radius, 0.0)
-	_sync_shadow_visual(vis)
-
-
-func _sync_shadow_visual(vis: bool) -> void:
-	if _ball_shadow == null:
-		return
-	_ball_shadow.visible = vis
-	if not vis:
-		return
-	var s := maxf(0.45, _visual_radius * 2.25)
-	_ball_shadow.scale = Vector3(s, 1.0, s)
-	var surf_y := 0.018
-	if _snow_grid != null and is_instance_valid(_snow_grid) and _snow_grid.has_method("get_snow_visual_height"):
-		surf_y = float(_snow_grid.call("get_snow_visual_height", get_ball_world_position())) + 0.016
-	_ball_shadow.position = Vector3(0.0, surf_y, 0.0)
+	for rm in _reserve_meshes:
+		if rm != null:
+			rm.visible = false
 
 
 func _set_world_pos(p: Vector3) -> void:
@@ -437,4 +349,4 @@ func _flat_dir(v: Vector3) -> Vector3:
 
 
 func _emit_state() -> void:
-	snowball_changed.emit(get_held_snow_amount(), max_snow_amount, state, get_speed_multiplier())
+	snowball_changed.emit(_ball_masses.size(), max_snowballs, state, get_speed_multiplier())
