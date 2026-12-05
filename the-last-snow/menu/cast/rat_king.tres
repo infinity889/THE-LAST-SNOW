@@ -1,0 +1,15 @@
+[gd_resource type="Resource" load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://menu/cast_entry.gd" id="1"]
+[ext_resource type="PackedScene" path="res://assets/models/characters/rat_king_animated.glb" id="2"]
+
+[resource]
+script = ExtResource("1")
+scene = ExtResource("2")
+title_key = "rat"
+detail_key = "ratInfo"
+model_scale = 1.04
+front_yaw = -90.0
+home_turn = -22.0
+moves = Array[StringName]([&"Walk", &"Ram", &"SwordSlash", &"RageRoar"])
+move_labels = Array[String](["walk", "ram", "slash", "roar"])

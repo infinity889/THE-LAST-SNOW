@@ -1,0 +1,15 @@
+[gd_resource type="Resource" load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://menu/cast_entry.gd" id="1"]
+[ext_resource type="PackedScene" path="res://assets/models/characters/nutcracker.glb" id="2"]
+
+[resource]
+script = ExtResource("1")
+scene = ExtResource("2")
+title_key = "hero"
+detail_key = "nutInfo"
+model_scale = 1.13
+front_yaw = 180.0
+home_turn = 24.0
+moves = Array[StringName]([&"idle"])
+move_labels = Array[String](["idle"])
