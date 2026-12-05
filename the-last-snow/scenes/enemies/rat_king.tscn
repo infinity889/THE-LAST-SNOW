@@ -1,0 +1,69 @@
+[gd_scene load_steps=10 format=3]
+
+[ext_resource type="Script" path="res://scripts/enemies/rat_king_controller.gd" id="1_ctrl"]
+[ext_resource type="PackedScene" path="res://assets/models/characters/rat_king_animated.glb" id="2_model"]
+
+[sub_resource type="CapsuleShape3D" id="Shape_Body"]
+radius = 0.88
+height = 2.55
+
+[sub_resource type="SphereShape3D" id="Shape_Hurtbox"]
+radius = 1.15
+
+[sub_resource type="StandardMaterial3D" id="Mat_TelegraphRed"]
+transparency = 1
+albedo_color = Color(0.95, 0.16, 0.16, 0.42)
+emission_enabled = true
+emission = Color(0.95, 0.16, 0.16, 1)
+emission_energy_multiplier = 0.85
+
+[sub_resource type="BoxMesh" id="Mesh_TelegraphStrip"]
+size = Vector3(1.8, 0.05, 6.2)
+
+[sub_resource type="StandardMaterial3D" id="Mat_StunHalo"]
+albedo_color = Color(0.45, 0.9, 1, 1)
+emission_enabled = true
+emission = Color(0.45, 0.9, 1, 1)
+emission_energy_multiplier = 1.15
+
+[sub_resource type="TorusMesh" id="Mesh_StunRing"]
+inner_radius = 0.82
+outer_radius = 1.02
+
+[node name="RatKing" type="CharacterBody3D"]
+collision_layer = 4
+collision_mask = 1
+script = ExtResource("1_ctrl")
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.28, 0)
+shape = SubResource("Shape_Body")
+
+[node name="VisualRoot" type="Node3D" parent="."]
+
+[node name="RatKingModel" parent="VisualRoot" instance=ExtResource("2_model")]
+transform = Transform3D(0, 0, 2.65, 0, 2.65, 0, -2.65, 0, 0, 0, 0, 0)
+
+[node name="ChargeTelegraph" type="Node3D" parent="VisualRoot"]
+visible = false
+
+[node name="Strip" type="MeshInstance3D" parent="VisualRoot/ChargeTelegraph"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.16, -3.6)
+mesh = SubResource("Mesh_TelegraphStrip")
+surface_material_override/0 = SubResource("Mat_TelegraphRed")
+
+[node name="StunHalo" type="Node3D" parent="."]
+visible = false
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 2.75, 0)
+
+[node name="Ring" type="MeshInstance3D" parent="StunHalo"]
+mesh = SubResource("Mesh_StunRing")
+surface_material_override/0 = SubResource("Mat_StunHalo")
+
+[node name="Hurtbox" type="Area3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.25, 0)
+collision_layer = 4
+collision_mask = 16
+
+[node name="CollisionShape3D" type="CollisionShape3D" parent="Hurtbox"]
+shape = SubResource("Shape_Hurtbox")
