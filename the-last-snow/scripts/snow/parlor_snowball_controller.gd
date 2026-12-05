@@ -7,6 +7,7 @@ extends Node3D
 ## fireplace heat melting, obstacle validation, and launching projectiles.
 
 const SnowballProjectileScene := preload("res://scenes/snow/snowball_projectile.tscn")
+const VisualPolish := preload("res://scripts/visuals/visual_polish_helper.gd")
 
 enum SnowballState {
 	NONE,
@@ -48,6 +49,7 @@ var _arena_bounds: Rect2 = Rect2(-16.5, -13.5, 33.0, 27.0)
 
 var _visual_radius: float = 0.24
 var _ball_mesh: MeshInstance3D = null
+var _ball_shadow: MeshInstance3D = null
 var _roll_particles: CPUParticles3D = null
 var _collect_timer: float = 0.0
 var _moved_accum: float = 0.0
@@ -327,29 +329,31 @@ func _ensure_visuals() -> void:
 		var sphere := SphereMesh.new()
 		sphere.radius = 0.5
 		sphere.height = 1.0
-		sphere.radial_segments = 18
-		sphere.rings = 12
-		var mat := StandardMaterial3D.new()
-		mat.albedo_color = Color(0.94, 0.98, 1.0, 1.0)
-		mat.roughness = 0.76
-		mat.metallic = 0.03
-		mat.emission_enabled = true
-		mat.emission = Color(0.65, 0.85, 1.0, 1.0)
-		mat.emission_energy_multiplier = 0.12
-		sphere.material = mat
+		sphere.radial_segments = 20
+		sphere.rings = 14
+		sphere.material = VisualPolish.create_natural_snowball_material()
 
 		_ball_mesh = MeshInstance3D.new()
 		_ball_mesh.name = "HeldSnowballMesh"
 		_ball_mesh.mesh = sphere
 		_ball_mesh.visible = false
+		_ball_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 		add_child(_ball_mesh)
 
+	if _ball_shadow == null:
+		_ball_shadow = VisualPolish.create_contact_shadow(0.55, 0.44, Color(0.06, 0.09, 0.17, 1.0), "SnowballShadow")
+		_ball_shadow.visible = false
+		add_child(_ball_shadow)
+
 	if _roll_particles == null:
-		var flake := BoxMesh.new()
-		flake.size = Vector3(0.09, 0.09, 0.09)
+		var flake := SphereMesh.new()
+		flake.radius = 0.045
+		flake.height = 0.09
+		flake.radial_segments = 6
+		flake.rings = 4
 		var fmat := StandardMaterial3D.new()
-		fmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		fmat.albedo_color = Color(0.92, 0.97, 1.0, 0.9)
+		fmat.albedo_color = Color(0.93, 0.96, 0.99, 0.92)
+		fmat.roughness = 0.90
 		fmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		flake.material = fmat
 
@@ -374,11 +378,14 @@ func _show_visuals() -> void:
 		_ball_mesh.visible = true
 		_ball_mesh.scale = Vector3.ONE * (_visual_radius * 2.0)
 		_ball_mesh.position = Vector3(0.0, _visual_radius, 0.0)
+	_sync_shadow_visual(true)
 
 
 func _hide_visuals() -> void:
 	if _ball_mesh != null:
 		_ball_mesh.visible = false
+	if _ball_shadow != null:
+		_ball_shadow.visible = false
 	if _roll_particles != null:
 		_roll_particles.emitting = false
 
@@ -388,9 +395,25 @@ func _smooth_visual_radius(delta: float) -> void:
 		return
 	var target_r := get_current_radius()
 	_visual_radius = lerpf(_visual_radius, target_r, clampf(delta * 10.0, 0.0, 1.0))
-	_ball_mesh.visible = (state != SnowballState.NONE)
+	var vis := (state != SnowballState.NONE)
+	_ball_mesh.visible = vis
 	_ball_mesh.scale = Vector3.ONE * (_visual_radius * 2.0)
 	_ball_mesh.position = Vector3(0.0, _visual_radius, 0.0)
+	_sync_shadow_visual(vis)
+
+
+func _sync_shadow_visual(vis: bool) -> void:
+	if _ball_shadow == null:
+		return
+	_ball_shadow.visible = vis
+	if not vis:
+		return
+	var s := maxf(0.45, _visual_radius * 2.25)
+	_ball_shadow.scale = Vector3(s, 1.0, s)
+	var surf_y := 0.018
+	if _snow_grid != null and is_instance_valid(_snow_grid) and _snow_grid.has_method("get_snow_visual_height"):
+		surf_y = float(_snow_grid.call("get_snow_visual_height", get_ball_world_position())) + 0.016
+	_ball_shadow.position = Vector3(0.0, surf_y, 0.0)
 
 
 func _set_world_pos(p: Vector3) -> void:

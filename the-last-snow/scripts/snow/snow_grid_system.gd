@@ -2,10 +2,12 @@ class_name SnowGridSystem
 extends Node3D
 
 ## Dynamic snow surface system for the 33 x 27 m Victorian Christmas parlor.
-## Stores logical snow cells in contiguous typed arrays and renders organic,
-## connected snow patches via a single Compatibility-safe MultiMeshInstance3D
-## with per-cell jitter, soft mound geometry, pale-blue/white depth tinting,
-## and dirty-cell-only updates.
+## Stores logical snow cells in contiguous typed arrays and renders a single
+## continuous, organic snow blanket via a Compatibility-safe subdivided mesh
+## driven by a dynamically updated smoothed RGBA8 snow-depth texture and
+## custom organic snow shader.
+
+const ORGANIC_SNOW_SHADER := preload("res://shaders/organic_snow.gdshader")
 
 enum SurfaceState {
 	WOOD = 0,
@@ -29,10 +31,10 @@ signal cells_updated(indices: PackedInt32Array)
 @export var clean_floor_speed_multiplier: float = 1.0
 
 @export_group("Snow Visuals")
-@export var snow_deep_color: Color = Color(0.96, 0.99, 1.0, 1.0)
-@export var snow_thin_color: Color = Color(0.79, 0.90, 0.99, 1.0)
-@export var snow_warm_edge_color: Color = Color(0.87, 0.93, 0.98, 1.0)
-@export var max_visual_thickness: float = 0.24
+@export var snow_deep_color: Color = Color(0.83, 0.865, 0.91, 1.0)
+@export var snow_thin_color: Color = Color(0.60, 0.70, 0.83, 1.0)
+@export var snow_warm_edge_color: Color = Color(0.71, 0.78, 0.875, 1.0)
+@export var max_visual_thickness: float = 0.18
 
 var columns: int = 66
 var rows: int = 54
@@ -43,12 +45,17 @@ var _surface_state: PackedByteArray = PackedByteArray()
 var _heat_exposure: PackedFloat32Array = PackedFloat32Array()
 var _blocked: PackedByteArray = PackedByteArray()
 
-# Deterministic per-cell organic visual variation (no visible square grid)
-var _cell_jitter_x: PackedFloat32Array = PackedFloat32Array()
-var _cell_jitter_z: PackedFloat32Array = PackedFloat32Array()
-var _cell_rot_y: PackedFloat32Array = PackedFloat32Array()
-var _cell_scale_var: PackedFloat32Array = PackedFloat32Array()
-var _cell_color_var: PackedFloat32Array = PackedFloat32Array()
+# Reusable CPU scratch buffers for fast 2-pass separable Gaussian blur -> RGBA8 texture
+var _norm_buf: PackedFloat32Array = PackedFloat32Array()
+var _blur_tmp: PackedFloat32Array = PackedFloat32Array()
+var _blur1_buf: PackedFloat32Array = PackedFloat32Array()
+var _blur2_buf: PackedFloat32Array = PackedFloat32Array()
+var _tex_bytes: PackedByteArray = PackedByteArray()
+var _snow_image: Image = null
+var _snow_texture: ImageTexture = null
+var _snow_surface_mesh: MeshInstance3D = null
+var _snow_shader_mat: ShaderMaterial = null
+var _snow_tex_dirty: bool = false
 
 var _total_snow: float = 0.0
 var _layout_prepared: bool = false
@@ -56,7 +63,6 @@ var _initial_generated: bool = false
 
 var _visuals_root: Node3D = null
 var _effects_root: Node3D = null
-var _snow_mm_instance: MultiMeshInstance3D = null
 var _sparkle_particles: CPUParticles3D = null
 var _burst_pool: Array[CPUParticles3D] = []
 var _burst_cursor: int = 0
@@ -73,6 +79,11 @@ func _ready() -> void:
 	_allocate_grid()
 	_build_visual_nodes()
 	_refresh_all_visuals()
+
+
+func _process(_delta: float) -> void:
+	if _snow_tex_dirty:
+		_flush_snow_texture()
 
 
 func configure_from_environment(parlor: Node) -> void:
@@ -116,35 +127,27 @@ func _allocate_grid() -> void:
 	_surface_state.resize(count)
 	_heat_exposure.resize(count)
 	_blocked.resize(count)
-	_cell_jitter_x.resize(count)
-	_cell_jitter_z.resize(count)
-	_cell_rot_y.resize(count)
-	_cell_scale_var.resize(count)
-	_cell_color_var.resize(count)
+	_norm_buf.resize(count)
+	_blur_tmp.resize(count)
+	_blur1_buf.resize(count)
+	_blur2_buf.resize(count)
+	_tex_bytes.resize(count * 4)
 
 	_snow_amount.fill(0.0)
 	_target_initial_snow.fill(0.0)
 	_surface_state.fill(SurfaceState.WOOD)
 	_heat_exposure.fill(0.0)
 	_blocked.fill(0)
+	_norm_buf.fill(0.0)
+	_blur_tmp.fill(0.0)
+	_blur1_buf.fill(0.0)
+	_blur2_buf.fill(0.0)
+	_tex_bytes.fill(0)
 
-	# Deterministic hash per cell for organic jitter, rotation, scale, and tint
-	for cz in range(rows):
-		for cx in range(columns):
-			var idx := cz * columns + cx
-			var h1 := _hash2(cx, cz, 17)
-			var h2 := _hash2(cx, cz, 53)
-			var h3 := _hash2(cx, cz, 97)
-			var h4 := _hash2(cx, cz, 131)
-			var h5 := _hash2(cx, cz, 193)
-			_cell_jitter_x[idx] = (h1 * 2.0 - 1.0) * cell_size * 0.28
-			_cell_jitter_z[idx] = (h2 * 2.0 - 1.0) * cell_size * 0.28
-			_cell_rot_y[idx] = h3 * TAU
-			_cell_scale_var[idx] = lerpf(0.92, 1.24, h4)
-			_cell_color_var[idx] = h5
-
-	if _snow_mm_instance != null and _snow_mm_instance.multimesh != null:
-		_snow_mm_instance.multimesh.instance_count = count
+	_snow_image = Image.create_from_data(columns, rows, false, Image.FORMAT_RGBA8, _tex_bytes)
+	_snow_texture = ImageTexture.create_from_image(_snow_image)
+	if _snow_shader_mat != null:
+		_sync_shader_uniforms()
 
 	_layout_prepared = false
 	_initial_generated = false
@@ -352,7 +355,7 @@ func generate_initial_snow() -> void:
 
 	_initial_generated = true
 	if not dirty.is_empty():
-		_update_visual_cells(dirty)
+		_flush_snow_texture()
 		cells_updated.emit(dirty)
 		snow_changed.emit(_total_snow)
 	set_sparkles_enabled(_total_snow > 5.0)
@@ -385,6 +388,24 @@ func get_snow_depth(world_position: Vector3) -> float:
 	if cell_capacity <= EPSILON:
 		return 0.0
 	return clampf(get_snow_amount(world_position) / cell_capacity, 0.0, 1.0)
+
+
+## Returns the approximate visual surface height (Y offset in meters) of the
+## continuous snow blanket at world_position, so contact shadows sit cleanly
+## on top of snowdrifts or directly on exposed parquet.
+func get_snow_visual_height(world_position: Vector3) -> float:
+	if _blur1_buf.is_empty():
+		return 0.0
+	var c := world_to_cell(world_position)
+	var idx := c.y * columns + c.x
+	var s1 := _blur1_buf[idx]
+	var s2 := _blur2_buf[idx]
+	if s1 <= 0.04 and _norm_buf[idx] <= 0.04:
+		return 0.0
+	var smooth_cov := lerpf(s1, s2, 0.55)
+	var h_shape := smoothstep(0.03, 0.82, smooth_cov)
+	var shoulder := smoothstep(0.04, 0.30, s1) * 0.032
+	return 0.005 + shoulder + pow(h_shape, 0.78) * max_visual_thickness * 0.95
 
 
 func get_snow_in_radius(world_position: Vector3, radius: float) -> float:
@@ -634,52 +655,65 @@ func _build_visual_nodes() -> void:
 			_effects_root.name = "SnowEffects"
 			add_child(_effects_root)
 
-	if _snow_mm_instance == null:
-		var snow_mesh := _create_organic_snow_mound_mesh()
-		var snow_mat := StandardMaterial3D.new()
-		snow_mat.vertex_color_use_as_albedo = true
-		snow_mat.albedo_color = Color(1.0, 1.0, 1.0, 1.0)
-		snow_mat.roughness = 0.72
-		snow_mat.metallic = 0.04
-		snow_mat.emission_enabled = true
-		snow_mat.emission = Color(0.68, 0.85, 1.0, 1.0)
-		snow_mat.emission_energy_multiplier = 0.08
-		snow_mesh.surface_set_material(0, snow_mat)
+	if _snow_surface_mesh == null:
+		_snow_shader_mat = ShaderMaterial.new()
+		_snow_shader_mat.shader = ORGANIC_SNOW_SHADER
+		_sync_shader_uniforms()
 
-		var mm := MultiMesh.new()
-		mm.transform_format = MultiMesh.TRANSFORM_3D
-		mm.use_colors = true
-		mm.mesh = snow_mesh
-		mm.instance_count = columns * rows
+		var plane := PlaneMesh.new()
+		plane.size = arena_bounds.size
+		plane.subdivide_width = maxi(32, columns * 2 - 1)
+		plane.subdivide_depth = maxi(32, rows * 2 - 1)
+		plane.material = _snow_shader_mat
 
-		_snow_mm_instance = MultiMeshInstance3D.new()
-		_snow_mm_instance.name = "OrganicSnowMultiMesh"
-		_snow_mm_instance.multimesh = mm
-		_snow_mm_instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		_visuals_root.add_child(_snow_mm_instance)
+		_snow_surface_mesh = MeshInstance3D.new()
+		_snow_surface_mesh.name = "ContinuousSnowSurface"
+		_snow_surface_mesh.mesh = plane
+		_snow_surface_mesh.position = Vector3(
+			arena_bounds.position.x + arena_bounds.size.x * 0.5,
+			0.0,
+			arena_bounds.position.y + arena_bounds.size.y * 0.5
+		)
+		_snow_surface_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_visuals_root.add_child(_snow_surface_mesh)
+	else:
+		var existing_plane := _snow_surface_mesh.mesh as PlaneMesh
+		if existing_plane != null:
+			existing_plane.size = arena_bounds.size
+			existing_plane.subdivide_width = maxi(32, columns * 2 - 1)
+			existing_plane.subdivide_depth = maxi(32, rows * 2 - 1)
+		_snow_surface_mesh.position = Vector3(
+			arena_bounds.position.x + arena_bounds.size.x * 0.5,
+			0.0,
+			arena_bounds.position.y + arena_bounds.size.y * 0.5
+		)
+		_sync_shader_uniforms()
 
 	if _sparkle_particles == null:
 		_sparkle_particles = CPUParticles3D.new()
 		_sparkle_particles.name = "SnowSparkles"
-		_sparkle_particles.amount = 42
-		_sparkle_particles.lifetime = 2.6
+		_sparkle_particles.amount = 24
+		_sparkle_particles.lifetime = 3.0
 		_sparkle_particles.preprocess = 0.5
 		_sparkle_particles.emitting = false
 		_sparkle_particles.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
-		_sparkle_particles.emission_box_extents = Vector3(13.5, 0.25, 10.5)
+		_sparkle_particles.emission_box_extents = Vector3(13.0, 0.2, 10.0)
 		_sparkle_particles.position = Vector3(0.0, 0.35, 0.0)
 		_sparkle_particles.direction = Vector3(0.0, 1.0, 0.0)
-		_sparkle_particles.spread = 35.0
-		_sparkle_particles.gravity = Vector3(0.0, 0.05, 0.0)
-		_sparkle_particles.initial_velocity_min = 0.12
-		_sparkle_particles.initial_velocity_max = 0.35
-		_sparkle_particles.scale_amount_min = 0.06
-		_sparkle_particles.scale_amount_max = 0.14
-		var glint_mesh := BoxMesh.new()
-		glint_mesh.size = Vector3(0.11, 0.11, 0.11)
+		_sparkle_particles.spread = 32.0
+		_sparkle_particles.gravity = Vector3(0.0, 0.04, 0.0)
+		_sparkle_particles.initial_velocity_min = 0.08
+		_sparkle_particles.initial_velocity_max = 0.24
+		_sparkle_particles.scale_amount_min = 0.4
+		_sparkle_particles.scale_amount_max = 0.9
+		var glint_mesh := SphereMesh.new()
+		glint_mesh.radius = 0.025
+		glint_mesh.height = 0.05
+		glint_mesh.radial_segments = 5
+		glint_mesh.rings = 3
 		var glint_mat := StandardMaterial3D.new()
 		glint_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		glint_mat.albedo_color = Color(0.84, 0.95, 1.0, 0.9)
+		glint_mat.albedo_color = Color(0.88, 0.95, 1.0, 0.55)
 		glint_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		glint_mesh.material = glint_mat
 		_sparkle_particles.mesh = glint_mesh
@@ -687,16 +721,15 @@ func _build_visual_nodes() -> void:
 
 	if _burst_pool.is_empty():
 		var puff_mesh := SphereMesh.new()
-		puff_mesh.radius = 0.1
-		puff_mesh.height = 0.2
-		puff_mesh.radial_segments = 6
+		puff_mesh.radius = 0.085
+		puff_mesh.height = 0.17
+		puff_mesh.radial_segments = 7
 		puff_mesh.rings = 4
 		var puff_mat := StandardMaterial3D.new()
-		puff_mat.albedo_color = Color(0.92, 0.97, 1.0, 1.0)
-		puff_mat.roughness = 0.82
-		puff_mat.emission_enabled = true
-		puff_mat.emission = Color(0.65, 0.85, 1.0, 1.0)
-		puff_mat.emission_energy_multiplier = 0.16
+		puff_mat.albedo_color = Color(0.93, 0.96, 0.99, 1.0)
+		puff_mat.roughness = 0.90
+		puff_mat.metallic = 0.0
+		puff_mat.emission_enabled = false
 		puff_mesh.material = puff_mat
 
 		for i in range(6):
@@ -712,105 +745,100 @@ func _build_visual_nodes() -> void:
 			burst.gravity = Vector3(0.0, -9.8, 0.0)
 			burst.initial_velocity_min = 1.8
 			burst.initial_velocity_max = 4.0
-			burst.scale_amount_min = 0.5
-			burst.scale_amount_max = 1.25
+			burst.scale_amount_min = 0.45
+			burst.scale_amount_max = 1.1
 			burst.mesh = puff_mesh
 			_effects_root.add_child(burst)
 			_burst_pool.append(burst)
 
 
-## Builds a soft, low-poly rounded snow pillow mesh (no sharp cylinder edges,
-## tapered skirt blending smoothly into adjacent mounds and wooden parquet).
-func _create_organic_snow_mound_mesh() -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-
-	var segs := 10
-	var inner_r := cell_size * 0.52
-	var outer_r := cell_size * 0.92
-	var apex := Vector3(0.0, 1.0, 0.0)
-
-	var inner_ring: Array[Vector3] = []
-	var outer_ring: Array[Vector3] = []
-	for i in range(segs):
-		var a := float(i) * TAU / float(segs)
-		var wobble := 1.0 + sin(a * 3.0) * 0.09 + cos(a * 2.0) * 0.07
-		var ca := cos(a)
-		var sa := sin(a)
-		inner_ring.append(Vector3(ca * inner_r * wobble, 0.72, sa * inner_r * wobble))
-		outer_ring.append(Vector3(ca * outer_r * wobble, 0.02, sa * outer_r * wobble))
-
-	# Cap triangles (apex -> inner ring, CW winding from above so normals point +Y)
-	for i in range(segs):
-		var next_i := (i + 1) % segs
-		st.set_color(Color.WHITE)
-		st.add_vertex(apex)
-		st.set_color(Color(0.96, 0.99, 1.0, 1.0))
-		st.add_vertex(inner_ring[i])
-		st.set_color(Color(0.96, 0.99, 1.0, 1.0))
-		st.add_vertex(inner_ring[next_i])
-
-	# Soft beveled skirt (inner ring -> outer ring, CW winding from above so normals point +Y)
-	for i in range(segs):
-		var next_i := (i + 1) % segs
-		var c_in := Color(0.95, 0.98, 1.0, 1.0)
-		var c_out := Color(0.84, 0.92, 0.99, 1.0)
-		st.set_color(c_in)
-		st.add_vertex(inner_ring[i])
-		st.set_color(c_out)
-		st.add_vertex(outer_ring[next_i])
-		st.set_color(c_in)
-		st.add_vertex(inner_ring[next_i])
-
-		st.set_color(c_in)
-		st.add_vertex(inner_ring[i])
-		st.set_color(c_out)
-		st.add_vertex(outer_ring[i])
-		st.set_color(c_out)
-		st.add_vertex(outer_ring[next_i])
-
-	st.generate_normals()
-	return st.commit()
+func _sync_shader_uniforms() -> void:
+	if _snow_shader_mat == null:
+		return
+	if _snow_texture != null:
+		_snow_shader_mat.set_shader_parameter("snow_map", _snow_texture)
+	_snow_shader_mat.set_shader_parameter(
+		"grid_texel_size",
+		Vector2(1.0 / maxf(1.0, float(columns)), 1.0 / maxf(1.0, float(rows)))
+	)
+	_snow_shader_mat.set_shader_parameter(
+		"arena_bounds",
+		Vector4(arena_bounds.position.x, arena_bounds.position.y, arena_bounds.size.x, arena_bounds.size.y)
+	)
+	_snow_shader_mat.set_shader_parameter("max_thickness", max_visual_thickness)
+	_snow_shader_mat.set_shader_parameter("snow_crest_color", snow_deep_color)
+	_snow_shader_mat.set_shader_parameter("snow_shadow_tint", snow_thin_color)
+	_snow_shader_mat.set_shader_parameter("snow_edge_tint", snow_warm_edge_color)
 
 
 func _refresh_all_visuals() -> void:
-	if _snow_mm_instance == null or _snow_mm_instance.multimesh == null:
-		return
+	_flush_snow_texture()
+
+
+func _update_visual_cells(_indices: PackedInt32Array) -> void:
+	_snow_tex_dirty = true
+	if not is_inside_tree():
+		_flush_snow_texture()
+
+
+## Smooths the logical snow grid with two fast separable 3-tap Gaussian passes
+## and uploads the packed RGBA8 image into the continuous snow shader texture.
+func _flush_snow_texture() -> void:
+	_snow_tex_dirty = false
 	var count := columns * rows
+	if count <= 0 or _snow_amount.size() != count:
+		return
+
+	var inv_cap := 1.0 / maxf(EPSILON, cell_capacity)
 	for i in range(count):
-		_update_visual_cell(i)
+		if _surface_state[i] == SurfaceState.SNOW and _snow_amount[i] > EPSILON:
+			_norm_buf[i] = clampf(_snow_amount[i] * inv_cap, 0.0, 1.0)
+		else:
+			_norm_buf[i] = 0.0
 
+	# Pass 1: 3x3 separable Gaussian blur -> _blur1_buf (seamless neighbor fusion)
+	_separable_blur_3(_norm_buf, _blur_tmp, _blur1_buf)
+	# Pass 2: wider 5x5 smooth pillow field -> _blur2_buf (gentle drift crests)
+	_separable_blur_3(_blur1_buf, _blur_tmp, _blur2_buf)
 
-func _update_visual_cells(indices: PackedInt32Array) -> void:
-	if _snow_mm_instance == null or _snow_mm_instance.multimesh == null:
-		return
-	for idx in indices:
-		_update_visual_cell(idx)
+	for i in range(count):
+		var b := i * 4
+		_tex_bytes[b] = clampi(int(roundf(_norm_buf[i] * 255.0)), 0, 255)
+		_tex_bytes[b + 1] = clampi(int(roundf(_blur1_buf[i] * 255.0)), 0, 255)
+		_tex_bytes[b + 2] = clampi(int(roundf(_blur2_buf[i] * 255.0)), 0, 255)
+		_tex_bytes[b + 3] = clampi(int(roundf(clampf(_heat_exposure[i], 0.0, 1.0) * 255.0)), 0, 255)
 
-
-func _update_visual_cell(idx: int) -> void:
-	var mm := _snow_mm_instance.multimesh
-	if idx < 0 or idx >= mm.instance_count:
-		return
-
-	var amt := _snow_amount[idx]
-	if _surface_state[idx] == SurfaceState.SNOW and amt > EPSILON:
-		var depth := clampf(amt / maxf(EPSILON, cell_capacity), 0.0, 1.0)
-		var wp := cell_to_world(Vector2i(idx % columns, idx / columns))
-		var px := wp.x + _cell_jitter_x[idx]
-		var pz := wp.z + _cell_jitter_z[idx]
-		var s_horiz := lerpf(0.62, 1.18, sqrt(depth)) * _cell_scale_var[idx]
-		var s_vert := lerpf(0.035, max_visual_thickness, pow(depth, 0.78))
-		var rot_basis := Basis(Vector3.UP, _cell_rot_y[idx]).scaled(Vector3(s_horiz, s_vert, s_horiz))
-		mm.set_instance_transform(idx, Transform3D(rot_basis, Vector3(px, 0.008, pz)))
-
-		# Blend pale ice-blue at thin edges into bright cold white in deep drifts
-		var base_col := snow_thin_color.lerp(snow_deep_color, clampf(depth * 1.15, 0.0, 1.0))
-		var tinted := base_col.lerp(snow_warm_edge_color, _cell_color_var[idx] * 0.22)
-		mm.set_instance_color(idx, tinted)
+	if _snow_image == null or _snow_image.get_width() != columns or _snow_image.get_height() != rows:
+		_snow_image = Image.create_from_data(columns, rows, false, Image.FORMAT_RGBA8, _tex_bytes)
+		_snow_texture = ImageTexture.create_from_image(_snow_image)
+		_sync_shader_uniforms()
 	else:
-		mm.set_instance_transform(idx, Transform3D(Basis.from_scale(Vector3.ZERO), Vector3(0.0, -8.0, 0.0)))
-		mm.set_instance_color(idx, Color(0.0, 0.0, 0.0, 0.0))
+		_snow_image.set_data(columns, rows, false, Image.FORMAT_RGBA8, _tex_bytes)
+		if _snow_texture == null:
+			_snow_texture = ImageTexture.create_from_image(_snow_image)
+			_sync_shader_uniforms()
+		else:
+			_snow_texture.update(_snow_image)
+
+
+func _separable_blur_3(src: PackedFloat32Array, tmp: PackedFloat32Array, dst: PackedFloat32Array) -> void:
+	var w := columns
+	var h := rows
+	# Horizontal pass [0.25, 0.5, 0.25]
+	for z in range(h):
+		var row_off := z * w
+		for x in range(w):
+			var xm := row_off + (x - 1 if x > 0 else 0)
+			var xc := row_off + x
+			var xp := row_off + (x + 1 if x < w - 1 else w - 1)
+			tmp[xc] = src[xm] * 0.25 + src[xc] * 0.5 + src[xp] * 0.25
+	# Vertical pass [0.25, 0.5, 0.25]
+	for z in range(h):
+		var zm := (z - 1 if z > 0 else 0) * w
+		var zc := z * w
+		var zp := (z + 1 if z < h - 1 else h - 1) * w
+		for x in range(w):
+			dst[zc + x] = tmp[zm + x] * 0.25 + tmp[zc + x] * 0.5 + tmp[zp + x] * 0.25
 
 
 func _recompute_total_snow() -> void:
