@@ -1,0 +1,49 @@
+[gd_scene load_steps=6 format=3]
+
+[ext_resource type="Script" path="res://scripts/snow/snowball_projectile.gd" id="1_proj"]
+
+[sub_resource type="StandardMaterial3D" id="Mat_Snowball"]
+albedo_color = Color(0.93, 0.97, 1, 1)
+roughness = 0.78
+metallic = 0.03
+emission_enabled = true
+emission = Color(0.62, 0.84, 1, 1)
+emission_energy_multiplier = 0.14
+
+[sub_resource type="SphereMesh" id="Mesh_Snowball"]
+material = SubResource("Mat_Snowball")
+radius = 0.5
+height = 1.0
+radial_segments = 16
+rings = 10
+
+[sub_resource type="StandardMaterial3D" id="Mat_SnowTrail"]
+shading_mode = 0
+albedo_color = Color(0.88, 0.95, 1, 0.85)
+transparency = 1
+
+[sub_resource type="BoxMesh" id="Mesh_SnowFlake"]
+material = SubResource("Mat_SnowTrail")
+size = Vector3(0.12, 0.12, 0.12)
+
+[node name="SnowballProjectile" type="Node3D"]
+script = ExtResource("1_proj")
+
+[node name="VisualMesh" type="MeshInstance3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.5, 0)
+mesh = SubResource("Mesh_Snowball")
+
+[node name="TrailParticles" type="CPUParticles3D" parent="."]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.28, 0)
+amount = 16
+lifetime = 0.45
+mesh = SubResource("Mesh_SnowFlake")
+emission_shape = 1
+emission_sphere_radius = 0.25
+direction = Vector3(0, 1, 0)
+spread = 65.0
+gravity = Vector3(0, -6.5, 0)
+initial_velocity_min = 0.8
+initial_velocity_max = 2.0
+scale_amount_min = 0.5
+scale_amount_max = 1.2
