@@ -1,0 +1,387 @@
+class_name MouseSoldierController
+extends CharacterBody3D
+
+## Basic Mouse Soldier infantry AI for NUTCRACKER: THE LAST SNOW.
+## Uses the updated mouse_soldier.glb model, follows parlor invasion waypoints
+## via CharacterBody3D physics (preventing furniture clipping), adapts speed
+## dynamically to SnowGridSystem depth (0.45 in deep snow vs 1.0 on wood),
+## handles snowball damage/knockback/hit-reactions/defeat, and attacks the castle.
+
+enum EnemyState {
+	CINEMATIC,
+	IDLE,
+	MOVE,
+	HIT_STUN,
+	ATTACK_CASTLE,
+	DEFEATED,
+}
+
+const ANIM_RUN := &"Run"
+const ANIM_ATTACK := &"Attack"
+
+signal hit_taken(enemy: Node3D, damage: float, remaining_hp: float)
+signal defeated(enemy: Node3D)
+signal attacked_castle(enemy: Node3D, damage: float)
+
+@export_group("Stats")
+@export var max_hp: float = 30.0
+@export var base_speed: float = 2.5
+@export var castle_attack_damage: float = 5.0
+@export var attack_interval: float = 1.5
+@export var hit_radius: float = 0.58
+@export var gravity: float = 24.0
+@export var rotation_speed: float = 10.0
+
+var state: EnemyState = EnemyState.MOVE
+var current_hp: float = 30.0
+var is_tutorial_mouse: bool = false
+var is_cinematic_mouse: bool = false
+var current_speed_multiplier: float = 1.0
+
+var _waypoints: PackedVector3Array = PackedVector3Array()
+var _waypoint_index: int = 0
+var _snow_grid: Node = null
+var _castle_health: Node = null
+var _arena_bounds: Rect2 = Rect2(-16.5, -13.5, 33.0, 27.0)
+
+var _visual_root: Node3D = null
+var _anim_player: AnimationPlayer = null
+
+var _facing_dir: Vector3 = Vector3.FORWARD
+var _knockback_velocity: Vector3 = Vector3.ZERO
+var _stun_timer: float = 0.0
+var _hit_recoil_timer: float = 0.0
+var _attack_timer: float = 0.4
+var _defeat_timer: float = 0.0
+var _idle_bob_time: float = 0.0
+var _seen_projectile_ids: Dictionary = {}
+var _gameplay_active_check: Callable = Callable()
+
+
+func _ready() -> void:
+	add_to_group(&"mouse_enemies")
+	_visual_root = get_node_or_null("VisualRoot") as Node3D
+	_resolve_animation_player()
+	current_hp = max_hp
+
+
+func setup(
+	waypoints: PackedVector3Array,
+	snow_grid: Node,
+	castle_health: Node,
+	bounds: Rect2 = Rect2(-16.5, -13.5, 33.0, 27.0),
+	gameplay_active_cb: Callable = Callable(),
+	tutorial_mode: bool = false
+) -> void:
+	_waypoints = waypoints.duplicate()
+	_waypoint_index = 1 if _waypoints.size() > 1 else 0
+	_snow_grid = snow_grid
+	_castle_health = castle_health
+	_arena_bounds = bounds
+	_gameplay_active_check = gameplay_active_cb
+	is_tutorial_mouse = tutorial_mode
+	is_cinematic_mouse = false
+
+	current_hp = max_hp
+	_seen_projectile_ids.clear()
+	_knockback_velocity = Vector3.ZERO
+	_stun_timer = 0.0
+	_hit_recoil_timer = 0.0
+	_attack_timer = 0.35
+	_defeat_timer = 0.0
+	state = EnemyState.MOVE
+
+	if not _waypoints.is_empty():
+		var start_p := Vector3(_waypoints[0].x, 0.0, _waypoints[0].z)
+		if is_inside_tree():
+			global_position = start_p
+		else:
+			position = start_p
+		if _waypoints.size() > 1:
+			var d := Vector3(_waypoints[1].x - _waypoints[0].x, 0.0, _waypoints[1].z - _waypoints[0].z)
+			if d.length_squared() > 0.001:
+				_facing_dir = d.normalized()
+				_snap_visual_facing()
+
+	_play_run_anim()
+
+
+func setup_cinematic(spawn_pos: Vector3, face_dir: Vector3) -> void:
+	is_cinematic_mouse = true
+	state = EnemyState.CINEMATIC
+	remove_from_group(&"mouse_enemies")
+	var flat_p := Vector3(spawn_pos.x, 0.0, spawn_pos.z)
+	if is_inside_tree():
+		global_position = flat_p
+	else:
+		position = flat_p
+	var fd := Vector3(face_dir.x, 0.0, face_dir.z)
+	_facing_dir = fd.normalized() if fd.length_squared() > 0.001 else Vector3.FORWARD
+	_snap_visual_facing()
+	_play_run_anim(0.85)
+
+
+func set_cinematic_idle() -> void:
+	if _anim_player != null:
+		_anim_player.pause()
+
+
+func set_cinematic_march(speed_scale_val: float = 0.95) -> void:
+	_play_run_anim(speed_scale_val)
+
+
+func get_available_animations() -> PackedStringArray:
+	if _anim_player == null:
+		return PackedStringArray()
+	return _anim_player.get_animation_list()
+
+
+func apply_snowball_impact(
+	damage: float,
+	impulse_dir: Vector3,
+	knockback_strength: float,
+	_snow_mass: float,
+	projectile_id: int
+) -> bool:
+	if state == EnemyState.DEFEATED or is_cinematic_mouse:
+		return false
+	if _seen_projectile_ids.has(projectile_id):
+		return false
+	_seen_projectile_ids[projectile_id] = true
+
+	var flat_dir := Vector3(impulse_dir.x, 0.0, impulse_dir.z)
+	if flat_dir.length_squared() > 0.001:
+		_knockback_velocity = flat_dir.normalized() * clampf(knockback_strength, 3.0, 12.5)
+
+	current_hp = maxf(0.0, current_hp - maxf(0.0, damage))
+	_hit_recoil_timer = 0.28
+	hit_taken.emit(self, damage, current_hp)
+
+	if current_hp <= 0.001:
+		_enter_defeated()
+		return true
+
+	_stun_timer = 0.32
+	state = EnemyState.HIT_STUN
+	if _anim_player != null:
+		_anim_player.pause()
+	return true
+
+
+func _physics_process(delta: float) -> void:
+	if is_cinematic_mouse:
+		return
+
+	if state == EnemyState.DEFEATED:
+		_step_defeat_animation(delta)
+		return
+
+	if _gameplay_active_check.is_valid() and not bool(_gameplay_active_check.call()):
+		velocity = Vector3.ZERO
+		if _anim_player != null and _anim_player.is_playing():
+			_anim_player.pause()
+		return
+
+	step_ai(delta)
+
+
+func step_ai(delta: float) -> void:
+	if delta <= 0.0 or state == EnemyState.DEFEATED:
+		return
+
+	# Visual hit recoil fallback (mouse_soldier.glb has no dedicated Hit animation)
+	if _hit_recoil_timer > 0.0:
+		_hit_recoil_timer = maxf(0.0, _hit_recoil_timer - delta)
+		if _visual_root != null:
+			var frac := _hit_recoil_timer / 0.28
+			_visual_root.rotation.x = -0.34 * sin(frac * PI)
+			if _hit_recoil_timer <= 0.0:
+				_visual_root.rotation.x = 0.0
+
+	# Decay knockback velocity smoothly
+	var horiz_vel := Vector3.ZERO
+	if _knockback_velocity.length_squared() > 0.01:
+		horiz_vel = _knockback_velocity
+		_knockback_velocity = _knockback_velocity.move_toward(Vector3.ZERO, 24.0 * delta)
+
+	match state:
+		EnemyState.HIT_STUN:
+			_stun_timer -= delta
+			if _stun_timer <= 0.0:
+				state = EnemyState.MOVE
+				_play_run_anim()
+		EnemyState.IDLE:
+			_idle_bob_time += delta
+			if _visual_root != null:
+				_visual_root.position.y = sin(_idle_bob_time * 3.0) * 0.025
+		EnemyState.ATTACK_CASTLE:
+			_step_attack_castle(delta)
+		EnemyState.MOVE:
+			horiz_vel += _compute_move_velocity(delta)
+
+	velocity.x = horiz_vel.x
+	velocity.z = horiz_vel.z
+	if is_on_floor():
+		velocity.y = -0.25
+	else:
+		velocity.y -= gravity * delta
+
+	if is_inside_tree():
+		move_and_slide()
+		var pad := 0.45
+		global_position.x = clampf(global_position.x, _arena_bounds.position.x + pad, _arena_bounds.end.x - pad)
+		global_position.z = clampf(global_position.z, _arena_bounds.position.y + pad, _arena_bounds.end.y - pad)
+		if global_position.y < 0.0:
+			global_position.y = 0.0
+	else:
+		position += Vector3(velocity.x, 0.0, velocity.z) * delta
+
+
+func _compute_move_velocity(delta: float) -> Vector3:
+	var cur_pos := global_position if is_inside_tree() else position
+
+	# Check if reached castle attack perimeter
+	if _castle_health != null and is_instance_valid(_castle_health):
+		var castle_pos: Vector3 = _castle_health.get("castle_position")
+		var castle_r: float = float(_castle_health.get("attack_radius"))
+		var dist_castle := Vector2(cur_pos.x - castle_pos.x, cur_pos.z - castle_pos.z).length()
+		if dist_castle <= castle_r + hit_radius:
+			state = EnemyState.ATTACK_CASTLE
+			_attack_timer = 0.25
+			var to_castle := Vector3(castle_pos.x - cur_pos.x, 0.0, castle_pos.z - cur_pos.z)
+			if to_castle.length_squared() > 0.001:
+				_facing_dir = to_castle.normalized()
+			return Vector3.ZERO
+
+	# Advance along route waypoints
+	var target := _get_current_target()
+	var to_target := Vector3(target.x - cur_pos.x, 0.0, target.z - cur_pos.z)
+	var dist := to_target.length()
+	if dist <= 0.65 and _waypoint_index < _waypoints.size() - 1:
+		_waypoint_index += 1
+		target = _get_current_target()
+		to_target = Vector3(target.x - cur_pos.x, 0.0, target.z - cur_pos.z)
+		dist = to_target.length()
+
+	if dist <= 0.05:
+		return Vector3.ZERO
+
+	var move_dir := to_target / dist
+	_facing_dir = _facing_dir.slerp(move_dir, clampf(rotation_speed * delta, 0.0, 1.0))
+	_facing_dir.y = 0.0
+	if _facing_dir.length_squared() > 0.001:
+		_facing_dir = _facing_dir.normalized()
+	_smooth_visual_facing(delta)
+
+	# Query actual snow surface underneath mouse
+	var speed_mult := 1.0
+	if _snow_grid != null and is_instance_valid(_snow_grid) and _snow_grid.has_method("get_surface_speed_multiplier"):
+		speed_mult = float(_snow_grid.call("get_surface_speed_multiplier", cur_pos))
+	current_speed_multiplier = speed_mult
+
+	var effective_speed := base_speed * speed_mult
+	if is_tutorial_mouse:
+		effective_speed *= 0.62
+
+	_play_run_anim(clampf(effective_speed / 2.2, 0.45, 1.65))
+	return move_dir * effective_speed
+
+
+func _step_attack_castle(delta: float) -> void:
+	if _castle_health == null or not is_instance_valid(_castle_health):
+		state = EnemyState.IDLE
+		return
+	var cur_pos := global_position if is_inside_tree() else position
+	var castle_pos: Vector3 = _castle_health.get("castle_position")
+	var castle_r: float = float(_castle_health.get("attack_radius"))
+	var dist_castle := Vector2(cur_pos.x - castle_pos.x, cur_pos.z - castle_pos.z).length()
+	# If knocked back away from castle, resume moving toward it
+	if dist_castle > castle_r + hit_radius + 0.55:
+		state = EnemyState.MOVE
+		_play_run_anim()
+		return
+
+	var to_castle := Vector3(castle_pos.x - cur_pos.x, 0.0, castle_pos.z - cur_pos.z)
+	if to_castle.length_squared() > 0.001:
+		_facing_dir = to_castle.normalized()
+		_smooth_visual_facing(delta)
+
+	_attack_timer -= delta
+	if _attack_timer <= 0.0:
+		_attack_timer = attack_interval
+		_play_attack_anim()
+		if not is_tutorial_mouse:
+			_castle_health.call("take_damage", castle_attack_damage)
+			attacked_castle.emit(self, castle_attack_damage)
+
+
+func _enter_defeated() -> void:
+	if state == EnemyState.DEFEATED:
+		return
+	state = EnemyState.DEFEATED
+	_defeat_timer = 0.0
+	remove_from_group(&"mouse_enemies")
+	collision_layer = 0
+	collision_mask = 0
+	if _anim_player != null:
+		_anim_player.stop()
+	defeated.emit(self)
+
+
+func _step_defeat_animation(delta: float) -> void:
+	# Fallback defeat reaction (mouse_soldier.glb has no dedicated Death clip)
+	_defeat_timer += delta
+	var frac := clampf(_defeat_timer / 0.38, 0.0, 1.0)
+	if _visual_root != null:
+		_visual_root.rotation.x = lerpf(0.0, -PI * 0.48, frac)
+		_visual_root.scale = Vector3.ONE * lerpf(1.0, 0.15, frac * frac)
+	if _knockback_velocity.length_squared() > 0.05:
+		global_position += _knockback_velocity * delta * 0.4
+		_knockback_velocity = _knockback_velocity.move_toward(Vector3.ZERO, 20.0 * delta)
+	if _defeat_timer >= 0.42:
+		queue_free()
+
+
+func _get_current_target() -> Vector3:
+	if _waypoint_index < _waypoints.size():
+		return _waypoints[_waypoint_index]
+	if _castle_health != null and is_instance_valid(_castle_health):
+		return _castle_health.get("castle_position")
+	return Vector3.ZERO
+
+
+func _resolve_animation_player() -> void:
+	if _visual_root == null:
+		return
+	_anim_player = _visual_root.find_child("AnimationPlayer", true, false) as AnimationPlayer
+	if _anim_player != null and _anim_player.has_animation(ANIM_RUN):
+		var anim := _anim_player.get_animation(ANIM_RUN)
+		if anim != null:
+			anim.loop_mode = Animation.LOOP_LINEAR
+
+
+func _play_run_anim(speed_sc: float = 1.0) -> void:
+	if _anim_player == null or not _anim_player.has_animation(ANIM_RUN):
+		return
+	_anim_player.speed_scale = speed_sc
+	if _anim_player.current_animation != String(ANIM_RUN) or not _anim_player.is_playing():
+		_anim_player.play(ANIM_RUN, 0.12)
+
+
+func _play_attack_anim() -> void:
+	if _anim_player == null or not _anim_player.has_animation(ANIM_ATTACK):
+		return
+	_anim_player.speed_scale = 1.0
+	_anim_player.stop()
+	_anim_player.play(ANIM_ATTACK, 0.08)
+
+
+func _snap_visual_facing() -> void:
+	if _visual_root != null and _facing_dir.length_squared() > 0.001:
+		_visual_root.rotation.y = atan2(-_facing_dir.x, -_facing_dir.z)
+
+
+func _smooth_visual_facing(delta: float) -> void:
+	if _visual_root != null and _facing_dir.length_squared() > 0.001:
+		var target_yaw := atan2(-_facing_dir.x, -_facing_dir.z)
+		_visual_root.rotation.y = lerp_angle(_visual_root.rotation.y, target_yaw, clampf(rotation_speed * delta, 0.0, 1.0))
