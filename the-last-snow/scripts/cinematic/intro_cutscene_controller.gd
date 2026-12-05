@@ -129,6 +129,7 @@ func start_intro() -> void:
 	if _fireplace_heat != null:
 		_fireplace_heat.reset_state()
 	if _player != null:
+		_player.set_first_person_mode(false)
 		_player.set_controls_enabled(false)
 		_player.reset_for_gameplay(_nutcracker_intro_pos, Vector3(-0.35, 0.0, 0.94))
 		_player.set_frozen_toy_pose(true)
@@ -239,7 +240,10 @@ func finish_intro(was_skipped: bool = false) -> void:
 		_parlor.set_snow_globe_broken()
 		_parlor.set_tree_lights_intensity(1.0)
 		_parlor.set_castle_lights_intensity(1.0)
-		_parlor.set_globe_magic_light(1.4, 9.5)
+		if _parlor.has_method("restore_gameplay_lighting"):
+			_parlor.call("restore_gameplay_lighting")
+		else:
+			_parlor.set_globe_magic_light(0.72, 6.2)
 		_parlor.set_fireplace_heat_level(0.0)
 		_parlor.set_heat_ring_visible(true)
 		_parlor.set_gameplay_mode(true)
@@ -261,10 +265,10 @@ func finish_intro(was_skipped: bool = false) -> void:
 	if _fireplace_heat != null:
 		_fireplace_heat.set_melting_active(true)
 
-	# 4. Nutcracker ready at gameplay spawn in clean idle pose without sword
+	# 4. Nutcracker ready at gameplay spawn facing the Toy Castle in clean idle pose without sword
 	if _player != null:
 		_player.finish_awakening_sequence()
-		_player.reset_for_gameplay(_player_spawn_pos, Vector3(0.0, 0.0, 1.0))
+		_player.reset_for_gameplay(_player_spawn_pos, Vector3(0.0, 0.0, -1.0))
 
 	# 5. Clean audio handoff (prevent overlapping intro sound effects)
 	if _audio != null:
@@ -415,11 +419,11 @@ func _step_scene4_snow_globe(_delta: float) -> void:
 			var arc_y := sin(settle_u * PI) * 0.45
 			_parlor.catapult_stone.global_position = _stone_globe.lerp(rest_pos, settle_u) + Vector3(0.0, arc_y, 0.0)
 
-			# Bright blue magical pulse right after shatter
+			# Temporary magical flash right after shatter, settling gracefully
 			var pulse_t := clampf((current_time - T_GLOBE_IMPACT) / (T_SCENE5_SNOW - T_GLOBE_IMPACT), 0.0, 1.0)
-			var pulse_energy := lerpf(7.5, 2.8, pulse_t) + sin(pulse_t * PI * 3.0) * 0.8
-			_parlor.set_globe_magic_light(pulse_energy, lerpf(18.0, 13.0, pulse_t))
-			_update_magic_ring(lerpf(0.6, 5.2, smoothstep(0.0, 1.0, pulse_t)), 0.85 * (1.0 - pulse_t * 0.3))
+			var pulse_energy := lerpf(5.6, 2.1, pulse_t) + sin(pulse_t * PI * 3.0) * 0.45
+			_parlor.set_globe_magic_light(pulse_energy, lerpf(15.0, 10.0, pulse_t))
+			_update_magic_ring(lerpf(0.6, 5.2, smoothstep(0.0, 1.0, pulse_t)), 0.78 * (1.0 - pulse_t * 0.3))
 
 	var cam_t := clampf((current_time - T_SCENE4_GLOBE) / (T_SCENE5_SNOW - T_SCENE4_GLOBE), 0.0, 1.0)
 	var cam_pos := Vector3(-2.6, 2.75, 5.4).lerp(Vector3(-3.8, 3.4, 4.6), cam_t)
@@ -444,14 +448,16 @@ func _step_scene5_magic_snow(_delta: float) -> void:
 		# Illuminate Toy Castle windows as wave passes (~radius 11 -> 19)
 		var castle_t := clampf((wave_r - 10.5) / 8.5, 0.0, 1.0)
 		_parlor.set_castle_lights_intensity(castle_t)
-		# Settle snow globe glow gracefully
-		_parlor.set_globe_magic_light(lerpf(3.2, 1.5, t), lerpf(15.0, 10.0, t))
+		# Settle snow globe glow & smoothly transition ambient fill into final gameplay lighting
+		_parlor.set_globe_magic_light(lerpf(2.1, 0.92, t), lerpf(10.0, 6.8, t))
+		if _parlor.has_method("set_festive_atmosphere_blend"):
+			_parlor.call("set_festive_atmosphere_blend", smoothstep(0.0, 1.0, t))
 		# Warm up fireplace embers to normal level
 		if t > 0.55 and _fire_once(&"fireplace_warm"):
 			_parlor.set_fireplace_heat_level(0.0)
 
-	# High sweeping overview watching the magical snow carpet the parlor
-	var cam_pos := Vector3(-11.8, 8.2, 10.8).lerp(Vector3(-6.2, 9.6, 11.4), smoothstep(0.0, 1.0, t))
+	# High sweeping overview inside the parlor watching the magical snow carpet the floor
+	var cam_pos := Vector3(-12.0, 5.3, 10.6).lerp(Vector3(-6.4, 5.65, 11.2), smoothstep(0.0, 1.0, t))
 	var look_pos := Vector3(-3.5, 0.8, 3.5).lerp(Vector3(1.5, 1.0, -1.5), smoothstep(0.0, 1.0, t))
 	_set_intro_cam(cam_pos, look_pos)
 
@@ -521,22 +527,19 @@ func _step_scene7_mouse_army(_delta: float) -> void:
 
 
 func _step_scene8_gameplay_transition(_delta: float) -> void:
-	# 00:34 - 00:38.5: Pull smoothly back to GameplayCamera, hide foreground walls, show game title
+	# 00:34 - 00:38.5: Smoothly glide into gameplay perspective and show game title
 	var t := clampf((current_time - T_SCENE8_TRANSITION) / (T_FINISH - T_SCENE8_TRANSITION), 0.0, 1.0)
 
 	if _fire_once(&"prep_transition"):
 		_cleanup_cinematic_entities()
 		if _player != null:
-			_player.place_at(_player_spawn_pos, Vector3(0.0, 0.0, 1.0))
+			_player.place_at(_player_spawn_pos, Vector3(0.0, 0.0, -1.0))
 
-	# Hide foreground walls midway through the pull-back and switch cleanly into orthographic GameplayCamera
-	if t >= 0.42 and _fire_once(&"switch_to_gameplay_cam") and _parlor != null:
-		_parlor.set_gameplay_mode(true)
-	elif t < 0.42 and _parlor != null and _parlor.gameplay_camera != null:
-		var from_pos := Vector3(-3.2, 3.2, 6.2)
-		var to_pos := _parlor.gameplay_camera.global_position
-		var cam_pos := from_pos.lerp(to_pos, smoothstep(0.0, 1.0, t / 0.42))
-		var look_pos := _player_spawn_pos.lerp(Vector3(0.0, 1.4, 0.0), smoothstep(0.0, 1.0, t / 0.42))
+	if _parlor != null:
+		var from_pos := Vector3(-3.2, 3.0, 7.6)
+		var to_pos := _player_spawn_pos + Vector3(0.0, 1.42, 0.45)
+		var cam_pos := from_pos.lerp(to_pos, smoothstep(0.0, 1.0, clampf(t / 0.72, 0.0, 1.0)))
+		var look_pos := _player_spawn_pos.lerp(Vector3(0.0, 1.4, -2.0), smoothstep(0.0, 1.0, clampf(t / 0.72, 0.0, 1.0)))
 		_set_intro_cam(cam_pos, look_pos)
 
 	# Title card: NUTCRACKER / THE LAST SNOW
@@ -669,16 +672,16 @@ func _build_cinematic_vfx() -> void:
 
 	if _magic_ring == null:
 		var torus := TorusMesh.new()
-		torus.inner_radius = 0.90
+		torus.inner_radius = 0.945
 		torus.outer_radius = 1.0
-		torus.rings = 28
+		torus.rings = 32
 		torus.ring_segments = 8
 		_magic_ring_mat = StandardMaterial3D.new()
 		_magic_ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		_magic_ring_mat.albedo_color = Color(0.45, 0.86, 1.0, 0.8)
+		_magic_ring_mat.albedo_color = Color(0.45, 0.86, 1.0, 0.65)
 		_magic_ring_mat.emission_enabled = true
-		_magic_ring_mat.emission = Color(0.38, 0.82, 1.0, 1.0)
-		_magic_ring_mat.emission_energy_multiplier = 2.4
+		_magic_ring_mat.emission = Color(0.36, 0.80, 1.0, 1.0)
+		_magic_ring_mat.emission_energy_multiplier = 1.45
 		torus.material = _magic_ring_mat
 
 		_magic_ring = MeshInstance3D.new()

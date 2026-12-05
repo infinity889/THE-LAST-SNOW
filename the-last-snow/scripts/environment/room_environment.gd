@@ -13,6 +13,7 @@ signal snow_globe_state_changed(is_broken: bool)
 const VisualPolish := preload("res://scripts/visuals/visual_polish_helper.gd")
 const DIORAMA_BACKDROP_SHADER := preload("res://shaders/diorama_backdrop.gdshader")
 const HEAT_ZONE_RING_SHADER := preload("res://shaders/heat_zone_ring.gdshader")
+const STYLIZED_GLASS_SHADER := preload("res://shaders/stylized_glass.gdshader")
 
 const GAMEPLAY_CAM_BASE_POS := Vector3(-28.4, 33.6, 28.4)
 const GAMEPLAY_CAM_BASE_TARGET := Vector3(0.0, 0.55, 0.0)
@@ -47,16 +48,16 @@ const REQUIRED_MARKERS: Array[String] = [
 @export var start_castle_lights_enabled: bool = true
 
 @export_group("Fireplace Heat Lighting")
-@export var fireplace_base_energy: float = 3.1
-@export var fireplace_max_energy: float = 7.8
-@export var fireplace_base_range: float = 12.5
-@export var fireplace_max_range: float = 21.5
-@export var fireplace_base_emission: float = 4.2
-@export var fireplace_max_emission: float = 10.5
+@export var fireplace_base_energy: float = 2.35
+@export var fireplace_max_energy: float = 5.2
+@export var fireplace_base_range: float = 12.0
+@export var fireplace_max_range: float = 17.5
+@export var fireplace_base_emission: float = 3.2
+@export var fireplace_max_emission: float = 6.8
 
 @export_group("Emissive Intensities")
-@export var tree_lights_on_emission: float = 3.8
-@export var castle_windows_on_emission: float = 3.6
+@export var tree_lights_on_emission: float = 3.55
+@export var castle_windows_on_emission: float = 3.65
 
 @onready var room_model: Node3D = $Environment/RoomModel
 @onready var gameplay_camera: Camera3D = $Cameras/GameplayCamera
@@ -65,20 +66,24 @@ const REQUIRED_MARKERS: Array[String] = [
 @onready var castle_light: OmniLight3D = $Lighting/CastleLight
 @onready var christmas_ambient_light: OmniLight3D = $Lighting/ChristmasAmbientLight
 @onready var snow_globe_light: OmniLight3D = $Lighting/SnowGlobeLight
-@onready var window_moon_fill: OmniLight3D = $Lighting/WindowMoonFill
+@onready var window_moon_fill: Light3D = $Lighting/WindowMoonFill
 @onready var moonlight: DirectionalLight3D = $Lighting/Moonlight
+@onready var wall_sconce_fill: OmniLight3D = get_node_or_null("Lighting/WallSconceFill") as OmniLight3D
+@onready var interior_warm_fill: OmniLight3D = get_node_or_null("Lighting/InteriorWarmFill") as OmniLight3D
 @onready var dynamic_snow_container: Node3D = $DynamicSnow
 @onready var entities_container: Node3D = $Entities
 
 # Base lighting energies captured at startup for clean intro/gameplay scaling
-var _base_castle_light_energy: float = 1.35
-var _base_christmas_light_energy: float = 2.1
-var _base_globe_light_energy: float = 1.2
-var _base_globe_light_range: float = 8.2
-var _base_window_moon_energy: float = 2.15
-var _fireplace_base_pos: Vector3 = Vector3(13.2, 1.65, 4.6)
-var _fireplace_target_energy: float = 3.1
-var _fireplace_target_emission: float = 4.2
+var _base_castle_light_energy: float = 0.85
+var _base_christmas_light_energy: float = 2.15
+var _base_globe_light_energy: float = 0.72
+var _base_globe_light_range: float = 6.2
+var _base_window_moon_energy: float = 1.65
+var _base_wall_sconce_energy: float = 1.05
+var _base_interior_fill_energy: float = 0.68
+var _fireplace_base_pos: Vector3 = Vector3(14.1, 1.15, 4.6)
+var _fireplace_target_energy: float = 1.95
+var _fireplace_target_emission: float = 2.6
 var _tree_light_level: float = 1.0
 var _atmosphere_time: float = 0.0
 var _cam_follow_offset: Vector3 = Vector3.ZERO
@@ -86,8 +91,13 @@ var _heat_zone_ring: Node3D = null
 var _heat_zone_overlay: MeshInstance3D = null
 var _heat_zone_shader_mat: ShaderMaterial = null
 var _diorama_backdrop: MeshInstance3D = null
+var _parlor_ceiling: Node3D = null
 var _window_moon_beam: MeshInstance3D = null
 var _globe_magic_particles: CPUParticles3D = null
+var _tree_glow_halos: Array[MeshInstance3D] = []
+var _tree_glow_base_alphas: Array[float] = []
+var _candle_halos: Array[MeshInstance3D] = []
+var _fireplace_halo: MeshInstance3D = null
 var _catapult_stone_initial_pos: Vector3 = Vector3.ZERO
 var _curtain_left_base_rot: Vector3 = Vector3.ZERO
 var _curtain_right_base_rot: Vector3 = Vector3.ZERO
@@ -157,6 +167,7 @@ var _intro_camera_markers: Dictionary = {}
 
 # Current state tracking
 var is_gameplay_mode: bool = true
+var is_first_person_view: bool = false
 var is_window_broken: bool = true
 var is_snow_globe_broken: bool = true
 var are_tree_lights_enabled: bool = true
@@ -174,11 +185,20 @@ func _ready() -> void:
 		_base_globe_light_range = snow_globe_light.omni_range
 	if window_moon_fill != null:
 		_base_window_moon_energy = window_moon_fill.light_energy
+		if window_moon_fill is SpotLight3D:
+			window_moon_fill.look_at_from_position(Vector3(15.85, 5.05, -5.2), Vector3(9.2, 0.0, -4.0), Vector3.UP)
+	if moonlight != null:
+		moonlight.look_at_from_position(Vector3(16.0, 14.0, -5.2), Vector3(1.5, 0.0, -0.8), Vector3.UP)
+	if wall_sconce_fill != null:
+		_base_wall_sconce_energy = wall_sconce_fill.light_energy
+	if interior_warm_fill != null:
+		_base_interior_fill_energy = interior_warm_fill.light_energy
 	if fireplace_light != null:
 		_fireplace_base_pos = fireplace_light.position
 	_resolve_environment_nodes()
 	_disable_duplicate_imported_proxies()
 	_ensure_no_static_floor_snow()
+	_configure_shadow_casting()
 	_setup_unique_emissive_materials()
 	_polish_room_materials()
 	_cache_markers()
@@ -189,30 +209,49 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_atmosphere_time += delta
-	# Subtle multi-frequency fireplace flicker (energy, ember emission, gentle position dance)
+	# Low-amplitude smooth natural firelight flicker (never aggressive or distracting)
 	if fireplace_light != null:
 		var flicker := (
-			sin(_atmosphere_time * 7.3) * 0.055
-			+ sin(_atmosphere_time * 13.7 + 1.4) * 0.035
-			+ cos(_atmosphere_time * 3.9 + 0.6) * 0.03
+			sin(_atmosphere_time * 5.2) * 0.032
+			+ sin(_atmosphere_time * 9.3 + 1.4) * 0.018
+			+ cos(_atmosphere_time * 2.9 + 0.6) * 0.018
 		)
-		var energy_scale := 1.0 + flicker * (1.0 + fireplace_heat_level * 0.35)
+		var energy_scale := 1.0 + flicker * (1.0 + fireplace_heat_level * 0.25)
 		fireplace_light.light_energy = maxf(0.25, _fireplace_target_energy * energy_scale)
 		fireplace_light.position = _fireplace_base_pos + Vector3(
-			sin(_atmosphere_time * 5.2) * 0.05,
-			cos(_atmosphere_time * 6.8) * 0.04,
-			sin(_atmosphere_time * 4.4 + 1.1) * 0.05
+			sin(_atmosphere_time * 3.8) * 0.022,
+			cos(_atmosphere_time * 4.7) * 0.020,
+			sin(_atmosphere_time * 3.3 + 1.1) * 0.024
 		)
 		if _fireplace_fire_material != null:
-			_fireplace_fire_material.emission_energy_multiplier = maxf(0.8, _fireplace_target_emission * (1.0 + flicker * 1.35))
+			_fireplace_fire_material.emission_energy_multiplier = maxf(0.7, _fireplace_target_emission * (1.0 + flicker * 1.1))
+		if _fireplace_halo != null and _fireplace_halo.mesh != null:
+			var hmat := _fireplace_halo.mesh.surface_get_material(0) as StandardMaterial3D
+			if hmat != null:
+				hmat.albedo_color.a = clampf((0.28 + fireplace_heat_level * 0.16) * (1.0 + flicker * 1.4), 0.12, 0.48)
 
-	# Gentle festive Christmas tree twinkle
+	# Restrained warm festive Christmas tree shimmer
 	if _tree_lights_material != null and _tree_light_level > 0.01:
-		var twinkle := 0.94 + 0.06 * sin(_atmosphere_time * 2.4) + 0.03 * cos(_atmosphere_time * 5.1)
+		var twinkle := 0.96 + 0.04 * sin(_atmosphere_time * 2.1) + 0.02 * cos(_atmosphere_time * 4.3)
 		_tree_lights_material.emission_energy_multiplier = tree_lights_on_emission * _tree_light_level * twinkle
 		if christmas_ambient_light != null:
-			var base_tree_e := lerpf(0.06, _base_christmas_light_energy, clampf(_tree_light_level, 0.0, 1.0))
-			christmas_ambient_light.light_energy = base_tree_e * (0.96 + 0.04 * sin(_atmosphere_time * 2.4))
+			var base_tree_e := lerpf(0.0, _base_christmas_light_energy, clampf(_tree_light_level, 0.0, 1.0))
+			christmas_ambient_light.light_energy = base_tree_e * (0.97 + 0.03 * sin(_atmosphere_time * 2.1))
+		for i in range(_tree_glow_halos.size()):
+			var halo := _tree_glow_halos[i]
+			if halo != null and halo.mesh != null:
+				var hm := halo.mesh.surface_get_material(0) as StandardMaterial3D
+				if hm != null:
+					var wave := 0.90 + 0.10 * sin(_atmosphere_time * (1.8 + float(i % 3) * 0.55) + float(i) * 1.7)
+					hm.albedo_color.a = _tree_glow_base_alphas[i] * clampf(_tree_light_level, 0.0, 1.0) * wave
+
+	# Subtle organic breathing on wall candle glow halos
+	for i in range(_candle_halos.size()):
+		var ch := _candle_halos[i]
+		if ch != null and ch.visible and ch.mesh != null:
+			var cm := ch.mesh.surface_get_material(0) as StandardMaterial3D
+			if cm != null:
+				cm.albedo_color.a = 0.34 + 0.04 * sin(_atmosphere_time * (3.1 + float(i % 4) * 0.45) + float(i) * 2.1)
 
 
 func _resolve_environment_nodes() -> void:
@@ -309,10 +348,62 @@ func _ensure_no_static_floor_snow() -> void:
 				(current as Node3D).visible = false
 
 
+func _configure_shadow_casting() -> void:
+	# Prevent outer shell walls and occlusion walls from casting harsh diagonal shadow
+	# cuts across the interior or changing shadows when toggling First-Person vs Isometric.
+	# Furniture, Toy Castle, Christmas Tree, Snow Globe, Fireplace, and characters keep shadows.
+	var no_shadow_names: Array[String] = [
+		"Wall_North",
+		"Wall_East",
+		"Wall_South",
+		"Wall_West",
+		"Window_Exterior_Background",
+		"Window_Glass_Intact",
+		"Window_Glass_Shards",
+		"Globe_Glass_Intact",
+		"Globe_Glass_Broken",
+		"Globe_Shards",
+		"Christmas_Garlands",
+		"Christmas_Garlands_Occlusion",
+		"Christmas_Wreaths",
+		"Christmas_Wreath_South",
+		"Christmas_Wreath_Door",
+		"Wall_Sconces",
+		"Wall_Sconces_Occlusion",
+		"Victorian_Paintings_North",
+		"Victorian_Paintings_South",
+		"Victorian_Paintings_West",
+		"Door_Frame",
+		"Door_Panel",
+		"Door_Handle",
+		"BuildSlot_Markers",
+		"Castle_Rug",
+		"HeatZone_Ring",
+	]
+	if room_model == null:
+		return
+	var stack: Array[Node] = [room_model]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		for c in cur.get_children():
+			stack.append(c)
+		if cur is MeshInstance3D and no_shadow_names.has(cur.name):
+			(cur as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
 func _setup_unique_emissive_materials() -> void:
 	_tree_lights_material = _duplicate_surface_material(tree_lights, 0)
+	if _tree_lights_material != null:
+		_tree_lights_material.albedo_color = Color(1.0, 0.878, 0.639, 1.0)
+		_tree_lights_material.emission = Color(1.0, 0.878, 0.639, 1.0)
 	_castle_windows_material = _duplicate_surface_material(castle_windows, 0)
+	if _castle_windows_material != null:
+		_castle_windows_material.albedo_color = Color(1.0, 0.902, 0.722, 1.0)
+		_castle_windows_material.emission = Color(1.0, 0.855, 0.56, 1.0)
 	_fireplace_fire_material = _duplicate_surface_material(fireplace_fire, 0)
+	if _fireplace_fire_material != null:
+		_fireplace_fire_material.albedo_color = Color(1.0, 0.71, 0.42, 1.0)
+		_fireplace_fire_material.emission = Color(1.0, 0.66, 0.30, 1.0)
 
 
 func _duplicate_surface_material(mesh_inst: MeshInstance3D, surface_idx: int) -> StandardMaterial3D:
@@ -380,10 +471,13 @@ func _find_node3d(target_name: String) -> Node3D:
 ## Shows all four walls and attached decorations for cinematic presentation.
 func set_cinematic_mode(switch_camera: bool = false) -> void:
 	is_gameplay_mode = false
+	is_first_person_view = false
 	if walls_always_visible != null:
 		walls_always_visible.visible = true
 	if walls_camera_occlusion != null:
 		walls_camera_occlusion.visible = true
+	if _parlor_ceiling != null:
+		_parlor_ceiling.visible = true
 	if _diorama_backdrop != null:
 		_diorama_backdrop.visible = false
 	if switch_camera:
@@ -392,17 +486,40 @@ func set_cinematic_mode(switch_camera: bool = false) -> void:
 
 
 ## Hides the two camera-facing walls and their attached decorations while keeping
-## rear walls and all physical collision boundaries active.
+## rear walls and all physical collision boundaries active (isometric diorama view).
 func set_gameplay_mode(switch_camera: bool = false) -> void:
 	is_gameplay_mode = true
+	is_first_person_view = false
 	if walls_always_visible != null:
 		walls_always_visible.visible = true
 	if walls_camera_occlusion != null:
 		walls_camera_occlusion.visible = false
+	if _parlor_ceiling != null:
+		_parlor_ceiling.visible = false
 	if _diorama_backdrop != null:
 		_diorama_backdrop.visible = true
 	if switch_camera:
 		set_active_camera_gameplay()
+	mode_changed.emit(true)
+
+
+## Enables full 360-degree interior room visibility (all 4 walls + coffered ceiling)
+## for First-Person View inside the Victorian Christmas parlor.
+func set_first_person_environment() -> void:
+	is_gameplay_mode = true
+	is_first_person_view = true
+	if walls_always_visible != null:
+		walls_always_visible.visible = true
+	if walls_camera_occlusion != null:
+		walls_camera_occlusion.visible = true
+	if _parlor_ceiling != null:
+		_parlor_ceiling.visible = true
+	if _diorama_backdrop != null:
+		_diorama_backdrop.visible = false
+	if gameplay_camera != null:
+		gameplay_camera.current = false
+	if intro_camera != null:
+		intro_camera.current = false
 	mode_changed.emit(true)
 
 
@@ -415,7 +532,7 @@ func reset_gameplay_camera() -> void:
 ## Subtle constrained isometric camera follow keeping the Nutcracker comfortably framed
 ## while always keeping the toy castle and all enemy entrances tactically readable.
 func update_gameplay_camera_follow(player_world_pos: Vector3, delta: float) -> void:
-	if gameplay_camera == null or not is_gameplay_mode:
+	if gameplay_camera == null or not is_gameplay_mode or is_first_person_view:
 		return
 	if gameplay_camera.projection != Camera3D.PROJECTION_ORTHOGONAL:
 		if _diorama_backdrop != null:
@@ -534,7 +651,15 @@ func set_tree_lights_intensity(normalized_intensity: float) -> void:
 		_tree_lights_material.emission_enabled = clamped > 0.001
 		_tree_lights_material.emission_energy_multiplier = tree_lights_on_emission * clamped
 	if christmas_ambient_light != null:
-		christmas_ambient_light.light_energy = lerpf(0.06, _base_christmas_light_energy, clampf(clamped, 0.0, 1.0))
+		christmas_ambient_light.light_energy = lerpf(0.0, _base_christmas_light_energy, clampf(clamped, 0.0, 1.0))
+	for i in range(_tree_glow_halos.size()):
+		var halo := _tree_glow_halos[i]
+		if halo != null:
+			halo.visible = clamped > 0.02
+			if halo.mesh != null:
+				var hm := halo.mesh.surface_get_material(0) as StandardMaterial3D
+				if hm != null:
+					hm.albedo_color.a = _tree_glow_base_alphas[i] * clampf(clamped, 0.0, 1.0)
 
 
 func set_castle_lights_enabled(enabled: bool) -> void:
@@ -549,7 +674,7 @@ func set_castle_lights_intensity(normalized_intensity: float) -> void:
 		_castle_windows_material.emission_enabled = clamped > 0.001
 		_castle_windows_material.emission_energy_multiplier = castle_windows_on_emission * clamped
 	if castle_light != null:
-		castle_light.light_energy = lerpf(0.1, _base_castle_light_energy, clampf(clamped, 0.0, 1.0))
+		castle_light.light_energy = lerpf(0.0, _base_castle_light_energy, clampf(clamped, 0.0, 1.0))
 
 
 ## Controls fireplace light energy, light range, and fire mesh emission independently.
@@ -618,11 +743,12 @@ func reset_to_intro_state() -> void:
 	set_tree_lights_intensity(0.0)
 	set_castle_lights_intensity(0.0)
 	set_fireplace_intro_weak()
-	set_globe_magic_light(0.45, 7.5)
-	if window_moon_fill != null:
-		window_moon_fill.light_energy = _base_window_moon_energy * 0.72
+	set_globe_magic_light(0.38, 5.5)
+	set_festive_atmosphere_blend(0.0)
 	if _heat_zone_ring != null:
 		_heat_zone_ring.visible = false
+	if _heat_zone_overlay != null:
+		_heat_zone_overlay.visible = false
 	if catapult_stone != null:
 		catapult_stone.visible = false
 		var start_pos := get_marker_position("Stone_Start")
@@ -642,16 +768,34 @@ func reset_to_intro_state() -> void:
 
 func set_fireplace_intro_weak() -> void:
 	fireplace_heat_level = 0.0
-	_fireplace_target_energy = 0.85
-	_fireplace_target_emission = 1.6
+	_fireplace_target_energy = 0.72
+	_fireplace_target_emission = 1.35
 	if fireplace_light != null:
 		fireplace_light.light_energy = _fireplace_target_energy
-		fireplace_light.omni_range = 6.8
+		fireplace_light.omni_range = 6.5
 	if _fireplace_fire_material != null:
 		_fireplace_fire_material.emission_enabled = true
 		_fireplace_fire_material.emission_energy_multiplier = _fireplace_target_emission
 	if _heat_zone_shader_mat != null:
 		_heat_zone_shader_mat.set_shader_parameter("heat_level", 0.0)
+
+
+## Smoothly blends ambient/fill lights between State A (quiet winter night before awakening)
+## and State B (cozy festive Christmas gameplay atmosphere).
+func set_festive_atmosphere_blend(blend: float) -> void:
+	var t := clampf(blend, 0.0, 1.0)
+	if window_moon_fill != null:
+		window_moon_fill.light_energy = lerpf(_base_window_moon_energy * 0.72, _base_window_moon_energy, t)
+	if wall_sconce_fill != null:
+		wall_sconce_fill.light_energy = lerpf(_base_wall_sconce_energy * 0.52, _base_wall_sconce_energy, t)
+	if interior_warm_fill != null:
+		interior_warm_fill.light_energy = lerpf(_base_interior_fill_energy * 0.45, _base_interior_fill_energy, t)
+
+
+## Restores exact final gameplay lighting (called on intro completion or skip so both are identical).
+func restore_gameplay_lighting() -> void:
+	set_festive_atmosphere_blend(1.0)
+	set_globe_magic_light(_base_globe_light_energy, _base_globe_light_range)
 
 
 func set_globe_magic_light(energy: float, range_val: float = -1.0) -> void:
@@ -720,12 +864,50 @@ func get_furniture_exclusion_zones() -> Array[Dictionary]:
 
 
 ## Enhances imported GLB material response for GL Compatibility:
-## - Satin sheen on herringbone parquet floor
-## - Warmer, brighter antique brass reflections (compensating for dark night background)
-## - Controlled snow globe & build-slot inlay emission
+## - Natural satin herringbone parquet (no harsh fireplace hotspot glare)
+## - Readable warm walnut/mahogany wainscoting & furniture
+## - Desaturated Victorian navy wallpaper & matte plush velvet fabrics
+## - Antique brass/gold tuned for Compatibility (avoids dark metallic reflections)
+## - Believable Fresnel stylized glass for Snow Globe, shards, and window glass
+## - Warm golden festive emissives (candles, fairy lights, castle, tree)
 func _polish_room_materials() -> void:
 	if room_model == null:
 		return
+
+	# Shared Fresnel stylized glass materials (GL Compatibility / WebGL 2 safe)
+	var globe_dome_glass := ShaderMaterial.new()
+	globe_dome_glass.shader = STYLIZED_GLASS_SHADER
+	globe_dome_glass.set_shader_parameter("tint_color", Color(0.78, 0.90, 0.96, 1.0))
+	globe_dome_glass.set_shader_parameter("rim_color", Color(0.553, 0.831, 0.910, 1.0))
+	globe_dome_glass.set_shader_parameter("base_alpha", 0.065)
+	globe_dome_glass.set_shader_parameter("fresnel_alpha", 0.50)
+	globe_dome_glass.set_shader_parameter("fresnel_power", 2.45)
+	globe_dome_glass.set_shader_parameter("rim_emission", 0.34)
+	globe_dome_glass.set_shader_parameter("glass_roughness", 0.05)
+	globe_dome_glass.set_shader_parameter("glass_specular", 0.92)
+
+	var globe_shard_glass := ShaderMaterial.new()
+	globe_shard_glass.shader = STYLIZED_GLASS_SHADER
+	globe_shard_glass.set_shader_parameter("tint_color", Color(0.82, 0.92, 0.97, 1.0))
+	globe_shard_glass.set_shader_parameter("rim_color", Color(0.62, 0.86, 0.93, 1.0))
+	globe_shard_glass.set_shader_parameter("base_alpha", 0.10)
+	globe_shard_glass.set_shader_parameter("fresnel_alpha", 0.44)
+	globe_shard_glass.set_shader_parameter("fresnel_power", 2.1)
+	globe_shard_glass.set_shader_parameter("rim_emission", 0.20)
+	globe_shard_glass.set_shader_parameter("glass_roughness", 0.05)
+	globe_shard_glass.set_shader_parameter("glass_specular", 0.92)
+
+	var window_pane_glass := ShaderMaterial.new()
+	window_pane_glass.shader = STYLIZED_GLASS_SHADER
+	window_pane_glass.set_shader_parameter("tint_color", Color(0.84, 0.91, 0.97, 1.0))
+	window_pane_glass.set_shader_parameter("rim_color", Color(0.71, 0.82, 0.92, 1.0))
+	window_pane_glass.set_shader_parameter("base_alpha", 0.08)
+	window_pane_glass.set_shader_parameter("fresnel_alpha", 0.32)
+	window_pane_glass.set_shader_parameter("fresnel_power", 2.4)
+	window_pane_glass.set_shader_parameter("rim_emission", 0.06)
+	window_pane_glass.set_shader_parameter("glass_roughness", 0.06)
+	window_pane_glass.set_shader_parameter("glass_specular", 0.85)
+
 	var polished_mats: Dictionary = {}
 	var stack: Array[Node] = [room_model]
 	while not stack.is_empty():
@@ -743,43 +925,126 @@ func _polish_room_materials() -> void:
 				continue
 			var sm := mat as StandardMaterial3D
 			var mname := sm.resource_name
+
+			# Stylized Fresnel glass overrides (per-mesh distinction between dome vs shards)
+			if mname == "Mat_Glass_Globe":
+				if mi.name == "Globe_Shards":
+					mi.set_surface_override_material(s, globe_shard_glass)
+				else:
+					mi.set_surface_override_material(s, globe_dome_glass)
+				continue
+			elif mname == "Mat_Window_Glass":
+				mi.set_surface_override_material(s, window_pane_glass)
+				continue
+
 			if polished_mats.has(mname):
 				mi.set_surface_override_material(s, polished_mats[mname])
 				continue
+
 			var modified: StandardMaterial3D = null
 			if mname == "Mat_Parquet_Herringbone":
 				modified = sm.duplicate() as StandardMaterial3D
-				modified.roughness = 0.46
-				modified.metallic_specular = 0.56
+				modified.roughness = 0.64
+				modified.metallic_specular = 0.30
+				modified.albedo_color = Color(0.95, 0.89, 0.82, 1.0)
+			elif mname == "Mat_Mahogany_Deep":
+				modified = sm.duplicate() as StandardMaterial3D
+				modified.albedo_color = Color(0.25, 0.155, 0.105, 1.0)
+				modified.roughness = 0.60
+				modified.metallic_specular = 0.30
+			elif mname == "Mat_Mahogany_Dark":
+				modified = sm.duplicate() as StandardMaterial3D
+				modified.albedo_color = Color(1.0, 0.96, 0.91, 1.0)
+				modified.roughness = 0.58
+				modified.metallic_specular = 0.30
+			elif mname == "Mat_Mahogany_Trim":
+				modified = sm.duplicate() as StandardMaterial3D
+				modified.albedo_color = Color(1.0, 0.95, 0.90, 1.0)
+				modified.roughness = 0.50
+				modified.metallic_specular = 0.34
+			elif mname == "Mat_Wallpaper_Night":
+				modified = sm.duplicate() as StandardMaterial3D
+				modified.albedo_color = Color(0.86, 0.88, 0.92, 1.0)
+				modified.roughness = 0.92
+				modified.metallic_specular = 0.18
+			elif mname == "Mat_Furnace_Terracotta":
+				modified = sm.duplicate() as StandardMaterial3D
+				modified.albedo_color = Color(0.45, 0.20, 0.16, 1.0)
+				modified.roughness = 0.76
+				modified.metallic_specular = 0.24
+			elif mname == "Mat_Furnace_Trim":
+				modified = sm.duplicate() as StandardMaterial3D
+				modified.albedo_color = Color(0.35, 0.15, 0.12, 1.0)
+				modified.roughness = 0.78
+				modified.metallic_specular = 0.22
+			elif mname == "Mat_Burgundy_Velvet" or mname == "Mat_Curtain_Burgundy" or mname == "Mat_Burgundy_Rug":
+				modified = sm.duplicate() as StandardMaterial3D
+				modified.roughness = 0.92
+				modified.metallic_specular = 0.18
+				modified.albedo_color = Color(1.0, 0.95, 0.94, 1.0)
 			elif mname == "Mat_Gold_Brass" or mname == "Mat_Antique_Brass":
 				modified = sm.duplicate() as StandardMaterial3D
-				modified.metallic = 0.64
-				modified.roughness = 0.34
-				modified.albedo_color = sm.albedo_color.lightened(0.14)
+				modified.metallic = 0.50
+				modified.roughness = 0.36
+				modified.metallic_specular = 0.62
+				modified.albedo_color = sm.albedo_color.lightened(0.16)
 			elif mname == "Mat_Gold_Inlay":
 				modified = sm.duplicate() as StandardMaterial3D
-				modified.emission_energy_multiplier = 0.28
-				modified.metallic = 0.55
-				modified.roughness = 0.40
-				modified.albedo_color = Color(0.72, 0.57, 0.32, 1.0)
+				modified.emission_energy_multiplier = 0.18
+				modified.metallic = 0.45
+				modified.roughness = 0.44
+				modified.albedo_color = Color(0.70, 0.56, 0.32, 1.0)
 			elif mname == "Mat_Magic_Blue":
 				modified = sm.duplicate() as StandardMaterial3D
-				modified.emission_energy_multiplier = 2.1
+				modified.albedo_color = Color(0.553, 0.831, 0.910, 1.0)
+				modified.emission = Color(0.553, 0.831, 0.910, 1.0)
+				modified.emission_energy_multiplier = 1.15
 			elif mname == "Mat_Snow_Preview":
 				modified = sm.duplicate() as StandardMaterial3D
 				modified.emission_enabled = false
-				modified.roughness = 0.88
-				modified.albedo_color = Color(0.84, 0.89, 0.94, 1.0)
+				modified.roughness = 0.92
+				modified.metallic_specular = 0.15
+				modified.albedo_color = Color(0.86, 0.895, 0.93, 1.0)
 			elif mname == "Mat_Cream_Wood":
 				modified = sm.duplicate() as StandardMaterial3D
-				modified.roughness = 0.68
-				modified.albedo_color = Color(0.92, 0.89, 0.84, 1.0)
+				modified.roughness = 0.66
+				modified.metallic_specular = 0.28
+				modified.albedo_color = Color(0.84, 0.79, 0.71, 1.0)
+			elif mname == "Mat_Red_Paint":
+				modified = sm.duplicate() as StandardMaterial3D
+				modified.roughness = 0.48
+				modified.metallic_specular = 0.36
+			elif mname == "Mat_Castle_TrimWood" or mname == "Mat_Toy_WoodLight":
+				modified = sm.duplicate() as StandardMaterial3D
+				modified.roughness = 0.58
+				modified.metallic_specular = 0.30
+			elif mname == "Mat_Castle_WindowWarm":
+				modified = sm.duplicate() as StandardMaterial3D
+				modified.albedo_color = Color(1.0, 0.902, 0.722, 1.0)
+				modified.emission = Color(1.0, 0.84, 0.52, 1.0)
+				modified.emission_energy_multiplier = 2.4
+			elif mname == "Mat_Cabinet_Glow":
+				modified = sm.duplicate() as StandardMaterial3D
+				modified.emission = Color(1.0, 0.84, 0.56, 1.0)
+				modified.emission_energy_multiplier = 1.5
+			elif mname == "Mat_ClockFace_Cream":
+				modified = sm.duplicate() as StandardMaterial3D
+				modified.emission = Color(0.42, 0.36, 0.26, 1.0)
+				modified.emission_energy_multiplier = 0.52
+			elif mname == "Mat_Window_Exterior":
+				modified = sm.duplicate() as StandardMaterial3D
+				modified.emission = Color(0.82, 0.89, 0.96, 1.0)
+				modified.emission_energy_multiplier = 0.88
 			elif mname == "Mat_Emissive_FairyLight":
 				modified = sm.duplicate() as StandardMaterial3D
-				modified.emission_energy_multiplier = 3.2
+				modified.albedo_color = Color(1.0, 0.878, 0.639, 1.0)
+				modified.emission = Color(1.0, 0.85, 0.55, 1.0)
+				modified.emission_energy_multiplier = 3.4
 			elif mname == "Mat_Emissive_Candle":
 				modified = sm.duplicate() as StandardMaterial3D
-				modified.emission_energy_multiplier = 3.4
+				modified.albedo_color = Color(1.0, 0.839, 0.627, 1.0)
+				modified.emission = Color(1.0, 0.81, 0.50, 1.0)
+				modified.emission_energy_multiplier = 3.6
 			if modified != null:
 				polished_mats[mname] = modified
 				mi.set_surface_override_material(s, modified)
@@ -790,7 +1055,8 @@ func _polish_room_materials() -> void:
 ## - Handcrafted dark-walnut diorama plinth under the 33x27 floor
 ## - Grounded soft AO/contact shadows beneath Castle, Tree, Globe, and furniture
 ## - Subtle readable fireplace heat danger ring shader
-## - Soft broken-window moonlight beam & controlled snow globe frost motes
+## - Soft broken-window moonlight accent & controlled snow globe frost motes
+## - Lightweight warm additive glow halos for wall candles, fireplace heart, and tree lights
 func _build_diorama_polish() -> void:
 	var polish_root := get_node_or_null("VisualPolish") as Node3D
 	if polish_root == null:
@@ -804,8 +1070,8 @@ func _build_diorama_polish() -> void:
 			var star_mat := _duplicate_surface_material(star_mi, 0)
 			if star_mat != null:
 				star_mat.emission_enabled = true
-				star_mat.emission = Color(1.0, 0.82, 0.34, 1.0)
-				star_mat.emission_energy_multiplier = 2.4
+				star_mat.emission = Color(1.0, 0.86, 0.52, 1.0)
+				star_mat.emission_energy_multiplier = 2.1
 
 	# 1. Far-plane radial midnight winter-night backdrop attached to GameplayCamera
 	if _diorama_backdrop == null and gameplay_camera != null:
@@ -826,8 +1092,8 @@ func _build_diorama_polish() -> void:
 	var plinth_box := BoxMesh.new()
 	plinth_box.size = Vector3(33.55, 0.56, 27.55)
 	var plinth_mat := StandardMaterial3D.new()
-	plinth_mat.albedo_color = Color(0.10, 0.068, 0.052, 1.0)
-	plinth_mat.roughness = 0.58
+	plinth_mat.albedo_color = Color(0.12, 0.08, 0.06, 1.0)
+	plinth_mat.roughness = 0.62
 	plinth_mat.metallic = 0.04
 	plinth_box.material = plinth_mat
 	var plinth := MeshInstance3D.new()
@@ -840,9 +1106,9 @@ func _build_diorama_polish() -> void:
 	var trim_box := BoxMesh.new()
 	trim_box.size = Vector3(33.72, 0.08, 27.72)
 	var trim_mat := StandardMaterial3D.new()
-	trim_mat.albedo_color = Color(0.62, 0.49, 0.26, 1.0)
-	trim_mat.roughness = 0.36
-	trim_mat.metallic = 0.55
+	trim_mat.albedo_color = Color(0.66, 0.53, 0.28, 1.0)
+	trim_mat.roughness = 0.38
+	trim_mat.metallic = 0.48
 	trim_box.material = trim_mat
 	var plinth_trim := MeshInstance3D.new()
 	plinth_trim.name = "DioramaBrassTrim"
@@ -851,27 +1117,33 @@ func _build_diorama_polish() -> void:
 	plinth_trim.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	polish_root.add_child(plinth_trim)
 
-	# 3. Grounded soft contact shadows beneath Toy Castle, Tree, Snow Globe & key furniture
+	# 3. Grounded soft contact shadows beneath Toy Castle, Tree, Snow Globe & all key furniture/props
 	var shadows_root := Node3D.new()
 	shadows_root.name = "StaticContactShadows"
 	polish_root.add_child(shadows_root)
 
-	var castle_shadow := VisualPolish.create_contact_shadow(2.7, 0.48, Color(0.04, 0.06, 0.12, 1.0), "CastleContactShadow")
+	var shadow_tint := Color(0.045, 0.045, 0.065, 1.0)
+	var castle_shadow := VisualPolish.create_contact_shadow(2.75, 0.54, shadow_tint, "CastleContactShadow")
 	castle_shadow.position = Vector3(0.0, 0.025, 0.0)
 	shadows_root.add_child(castle_shadow)
 
 	var shadow_specs: Array[Dictionary] = [
-		{"name": "TreeShadow", "pos": Vector3(-14.0, 0.015, 10.6), "sx": 2.9, "sz": 2.9, "op": 0.46},
-		{"name": "GlobeShadow", "pos": Vector3(-8.2, 0.015, 9.6), "sx": 2.15, "sz": 2.15, "op": 0.44},
-		{"name": "FireplaceShadow", "pos": Vector3(14.9, 0.015, 4.6), "sx": 2.4, "sz": 2.7, "op": 0.42},
-		{"name": "SofaShadow", "pos": Vector3(-9.2, 0.015, -12.3), "sx": 3.2, "sz": 1.45, "op": 0.42},
-		{"name": "ClockShadow", "pos": Vector3(-4.2, 0.015, -12.6), "sx": 1.35, "sz": 1.15, "op": 0.44},
-		{"name": "CabinetShadow", "pos": Vector3(2.8, 0.015, -12.55), "sx": 2.15, "sz": 1.25, "op": 0.42},
-		{"name": "ArmchairShadow", "pos": Vector3(8.2, 0.015, -12.15), "sx": 1.65, "sz": 1.45, "op": 0.40},
-		{"name": "ToyChestShadow", "pos": Vector3(0.0, 0.015, 13.0), "sx": 2.5, "sz": 1.2, "op": 0.40},
+		{"name": "TreeShadow", "pos": Vector3(-14.0, 0.014, 10.6), "sx": 2.95, "sz": 2.95, "op": 0.52},
+		{"name": "GlobeShadow", "pos": Vector3(-8.2, 0.014, 9.6), "sx": 2.15, "sz": 2.15, "op": 0.50},
+		{"name": "FireplaceShadow", "pos": Vector3(14.95, 0.014, 4.6), "sx": 2.35, "sz": 2.65, "op": 0.46},
+		{"name": "FirewoodShadow", "pos": Vector3(15.35, 0.014, 6.78), "sx": 0.85, "sz": 0.95, "op": 0.46},
+		{"name": "SofaShadow", "pos": Vector3(-9.2, 0.014, -12.3), "sx": 3.2, "sz": 1.45, "op": 0.50},
+		{"name": "ClockShadow", "pos": Vector3(-4.2, 0.014, -12.6), "sx": 1.38, "sz": 1.15, "op": 0.50},
+		{"name": "CabinetShadow", "pos": Vector3(2.8, 0.014, -12.55), "sx": 2.15, "sz": 1.25, "op": 0.50},
+		{"name": "ArmchairShadow", "pos": Vector3(8.2, 0.014, -12.15), "sx": 1.65, "sz": 1.45, "op": 0.48},
+		{"name": "SideTableShadow", "pos": Vector3(11.0, 0.014, -12.45), "sx": 1.1, "sz": 1.1, "op": 0.46},
+		{"name": "ToyChestShadow", "pos": Vector3(0.0, 0.014, 13.0), "sx": 2.5, "sz": 1.25, "op": 0.48},
+		{"name": "RockingHorseShadow", "pos": Vector3(-14.85, 0.014, 0.85), "sx": 1.15, "sz": 0.72, "op": 0.44},
+		{"name": "WoodenTrainShadow", "pos": Vector3(-14.9, 0.014, -6.8), "sx": 0.75, "sz": 1.75, "op": 0.44},
+		{"name": "PresentsSEShadow", "pos": Vector3(14.1, 0.014, 10.6), "sx": 2.0, "sz": 1.7, "op": 0.44},
 	]
 	for spec in shadow_specs:
-		var cs := VisualPolish.create_contact_shadow(1.0, float(spec["op"]), Color(0.04, 0.06, 0.12, 1.0), String(spec["name"]))
+		var cs := VisualPolish.create_contact_shadow(1.0, float(spec["op"]), shadow_tint, String(spec["name"]))
 		cs.position = spec["pos"]
 		cs.scale = Vector3(float(spec["sx"]), 1.0, float(spec["sz"]))
 		shadows_root.add_child(cs)
@@ -898,17 +1170,17 @@ func _build_diorama_polish() -> void:
 		if _heat_zone_ring != null:
 			_heat_zone_ring.visible = false
 
-	# 5. Soft cold moonlight pool entering from the broken east window
+	# 5. Subtle desaturated moonlight floor shimmer entering from the broken east window
 	if _window_moon_beam == null:
 		var beam_plane := PlaneMesh.new()
-		beam_plane.size = Vector2(7.6, 5.2)
+		beam_plane.size = Vector2(7.2, 4.8)
 		var beam_mat := StandardMaterial3D.new()
 		beam_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		beam_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		beam_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
 		beam_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
 		beam_mat.albedo_texture = VisualPolish.get_contact_shadow_texture()
-		beam_mat.albedo_color = Color(0.42, 0.68, 1.0, 0.14)
+		beam_mat.albedo_color = Color(0.651, 0.773, 0.910, 0.11)
 		beam_plane.material = beam_mat
 
 		_window_moon_beam = MeshInstance3D.new()
@@ -917,42 +1189,246 @@ func _build_diorama_polish() -> void:
 		var wz := get_marker_position("Snow_Accumulation_Zone")
 		if wz == Vector3.ZERO:
 			wz = Vector3(13.2, 0.0, -5.2)
-		_window_moon_beam.position = Vector3(wz.x - 0.6, 0.024, wz.z + 0.5)
-		_window_moon_beam.rotation.y = deg_to_rad(18.0)
+		_window_moon_beam.position = Vector3(wz.x - 0.6, 0.022, wz.z + 0.4)
+		_window_moon_beam.rotation.y = deg_to_rad(14.0)
 		_window_moon_beam.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		polish_root.add_child(_window_moon_beam)
 
-	# 6. Controlled magical cyan frost motes rising subtly from the broken snow globe
+	# 6. Controlled magical frost motes rising subtly from the broken snow globe
 	if _globe_magic_particles == null:
 		var mote_mesh := SphereMesh.new()
-		mote_mesh.radius = 0.032
-		mote_mesh.height = 0.064
+		mote_mesh.radius = 0.028
+		mote_mesh.height = 0.056
 		mote_mesh.radial_segments = 6
 		mote_mesh.rings = 3
 		var mote_mat := StandardMaterial3D.new()
 		mote_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		mote_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		mote_mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
-		mote_mat.albedo_color = Color(0.45, 0.86, 1.0, 0.62)
+		mote_mat.albedo_color = Color(0.553, 0.831, 0.910, 0.48)
 		mote_mesh.material = mote_mat
 
 		_globe_magic_particles = CPUParticles3D.new()
 		_globe_magic_particles.name = "GlobeAmbientMagic"
-		_globe_magic_particles.amount = 16
+		_globe_magic_particles.amount = 14
 		_globe_magic_particles.lifetime = 2.4
 		_globe_magic_particles.preprocess = 0.8
 		_globe_magic_particles.mesh = mote_mesh
 		_globe_magic_particles.emission_shape = CPUParticles3D.EMISSION_SHAPE_SPHERE
-		_globe_magic_particles.emission_sphere_radius = 0.95
+		_globe_magic_particles.emission_sphere_radius = 0.92
 		_globe_magic_particles.direction = Vector3(0.0, 1.0, 0.0)
-		_globe_magic_particles.spread = 38.0
+		_globe_magic_particles.spread = 36.0
 		_globe_magic_particles.gravity = Vector3(0.0, 0.08, 0.0)
-		_globe_magic_particles.initial_velocity_min = 0.22
-		_globe_magic_particles.initial_velocity_max = 0.55
+		_globe_magic_particles.initial_velocity_min = 0.20
+		_globe_magic_particles.initial_velocity_max = 0.48
 		_globe_magic_particles.scale_amount_min = 0.55
-		_globe_magic_particles.scale_amount_max = 1.1
+		_globe_magic_particles.scale_amount_max = 1.05
 		var go := get_marker_position("SnowGlobe_Magic_Origin")
 		if go == Vector3.ZERO:
 			go = Vector3(-8.2, 1.45, 9.6)
 		_globe_magic_particles.position = go + Vector3(0.0, 0.15, 0.0)
 		polish_root.add_child(_globe_magic_particles)
+
+	# 7. Lightweight warm glow halos for wall candles, fireplace flame core, and Christmas tree
+	_build_decorative_glow_halos(polish_root)
+
+	# 8. Victorian coffered ceiling & brass chandelier (visible in First-Person & Intro only;
+	#    cast_shadow = OFF so Moonlight still illuminates the floor cleanly)
+	if _parlor_ceiling == null:
+		_parlor_ceiling = _build_victorian_ceiling()
+		_parlor_ceiling.visible = false
+		polish_root.add_child(_parlor_ceiling)
+
+
+func _build_decorative_glow_halos(polish_root: Node3D) -> void:
+	_candle_halos.clear()
+	_tree_glow_halos.clear()
+	_tree_glow_base_alphas.clear()
+
+	# Warm localized hearth glow right inside the firebox flames
+	if _fireplace_halo == null:
+		_fireplace_halo = VisualPolish.create_soft_glow_sprite(2.45, Color(1.0, 0.68, 0.36, 1.0), 0.28, "FireplaceCoreHalo")
+		_fireplace_halo.position = Vector3(14.52, 0.88, 4.6)
+		polish_root.add_child(_fireplace_halo)
+
+	# Subtle warm golden halos around the Christmas tree star & bulb tiers (scaled by _tree_light_level)
+	var tree_halo_specs: Array[Dictionary] = [
+		{"pos": Vector3(-14.0, 5.95, 10.6), "size": 1.65, "alpha": 0.36},
+		{"pos": Vector3(-12.85, 4.1, 9.55), "size": 1.75, "alpha": 0.22},
+		{"pos": Vector3(-13.35, 2.85, 8.75), "size": 1.85, "alpha": 0.22},
+		{"pos": Vector3(-12.15, 2.05, 9.75), "size": 1.95, "alpha": 0.22},
+		{"pos": Vector3(-12.95, 1.35, 8.65), "size": 2.05, "alpha": 0.22},
+	]
+	for idx in range(tree_halo_specs.size()):
+		var sp := tree_halo_specs[idx]
+		var halo := VisualPolish.create_soft_glow_sprite(
+			float(sp["size"]),
+			Color(1.0, 0.878, 0.639, 1.0),
+			float(sp["alpha"]),
+			"TreeWarmHalo_%d" % idx
+		)
+		halo.position = sp["pos"]
+		polish_root.add_child(halo)
+		_tree_glow_halos.append(halo)
+		_tree_glow_base_alphas.append(float(sp["alpha"]))
+
+	# Auto-discover candle flames on walls & props so halos match the GLB geometry exactly
+	# and occlusion-wall candle halos hide automatically in Isometric mode!
+	if room_model == null:
+		return
+	var candle_meshes: Array[MeshInstance3D] = []
+	var stack: Array[Node] = [room_model]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		for c in cur.get_children():
+			stack.append(c)
+		if cur is MeshInstance3D:
+			var mi := cur as MeshInstance3D
+			if mi.mesh == null:
+				continue
+			for s in range(mi.mesh.get_surface_count()):
+				var mat := mi.get_active_material(s)
+				if mat != null and mat.resource_name == "Mat_Emissive_Candle":
+					candle_meshes.append(mi)
+					break
+
+	for mi in candle_meshes:
+		var is_occlusion := (walls_camera_occlusion != null and walls_camera_occlusion.is_ancestor_of(mi))
+		var target_parent: Node3D = walls_camera_occlusion if is_occlusion else polish_root
+		for s in range(mi.mesh.get_surface_count()):
+			var mat := mi.get_active_material(s)
+			if mat == null or mat.resource_name != "Mat_Emissive_Candle":
+				continue
+			var arrays := mi.mesh.surface_get_arrays(s)
+			if arrays.is_empty():
+				continue
+			var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+			var clusters: Array[Dictionary] = []
+			for v in verts:
+				var wv: Vector3 = mi.global_transform * v if mi.is_inside_tree() else (mi.transform * v)
+				var placed := false
+				for cl in clusters:
+					if (cl["sum"] / float(cl["n"])).distance_to(wv) < 0.45:
+						cl["sum"] += wv
+						cl["n"] += 1
+						placed = true
+						break
+				if not placed:
+					clusters.append({"sum": wv, "n": 1})
+			for cl in clusters:
+				var center: Vector3 = cl["sum"] / float(cl["n"])
+				var halo := VisualPolish.create_soft_glow_sprite(
+					1.35,
+					Color(1.0, 0.839, 0.627, 1.0),
+					0.36,
+					"CandleHalo_%s" % mi.name
+				)
+				target_parent.add_child(halo)
+				if target_parent.is_inside_tree():
+					halo.global_position = center + Vector3(0.0, 0.05, 0.0)
+				else:
+					halo.position = center + Vector3(0.0, 0.05, 0.0)
+				_candle_halos.append(halo)
+
+
+func _build_victorian_ceiling() -> Node3D:
+	var root_ceil := Node3D.new()
+	root_ceil.name = "ParlorCeiling"
+
+	# Readable dark Victorian coffered ceiling (darker than the floor, beams clearly visible)
+	var plaster_mat := StandardMaterial3D.new()
+	plaster_mat.albedo_color = Color(0.24, 0.25, 0.31, 1.0)
+	plaster_mat.roughness = 0.92
+	plaster_mat.metallic = 0.0
+	plaster_mat.metallic_specular = 0.16
+
+	var beam_mat := StandardMaterial3D.new()
+	beam_mat.albedo_color = Color(0.26, 0.165, 0.105, 1.0)
+	beam_mat.roughness = 0.72
+	beam_mat.metallic = 0.02
+	beam_mat.metallic_specular = 0.18
+
+	var brass_mat := StandardMaterial3D.new()
+	brass_mat.albedo_color = Color(0.80, 0.64, 0.34, 1.0)
+	brass_mat.roughness = 0.36
+	brass_mat.metallic = 0.50
+
+	var bulb_mat := StandardMaterial3D.new()
+	bulb_mat.albedo_color = Color(1.0, 0.88, 0.64, 1.0)
+	bulb_mat.emission_enabled = true
+	bulb_mat.emission = Color(1.0, 0.84, 0.54, 1.0)
+	bulb_mat.emission_energy_multiplier = 2.4
+
+	# Main Victorian ceiling plane at y = 6.82 (single-sided downward-facing so cameras above never clip)
+	var slab_mesh := PlaneMesh.new()
+	slab_mesh.size = Vector2(34.4, 28.4)
+	slab_mesh.material = plaster_mat
+	var slab := MeshInstance3D.new()
+	slab.name = "CeilingSlab"
+	slab.mesh = slab_mesh
+	slab.position = Vector3(0.0, 6.82, 0.0)
+	slab.rotation = Vector3(PI, 0.0, 0.0)
+	slab.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root_ceil.add_child(slab)
+
+	# Transverse walnut ceiling beams (along Z) tucked cleanly beneath slab (no light bleed)
+	var z_beam_mesh := BoxMesh.new()
+	z_beam_mesh.size = Vector3(0.42, 0.30, 27.2)
+	z_beam_mesh.material = beam_mat
+	for bx in [-11.0, -5.5, 0.0, 5.5, 11.0]:
+		var b := MeshInstance3D.new()
+		b.mesh = z_beam_mesh
+		b.position = Vector3(bx, 6.64, 0.0)
+		b.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root_ceil.add_child(b)
+
+	# Longitudinal walnut beams (along X)
+	var x_beam_mesh := BoxMesh.new()
+	x_beam_mesh.size = Vector3(33.2, 0.28, 0.40)
+	x_beam_mesh.material = beam_mat
+	for bz in [-7.5, 0.0, 7.5]:
+		var b := MeshInstance3D.new()
+		b.mesh = x_beam_mesh
+		b.position = Vector3(0.0, 6.65, bz)
+		b.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root_ceil.add_child(b)
+
+	# Ornate brass chandelier silhouette above the Toy Castle (consistent room fill lives in Lighting/InteriorWarmFill)
+	var stem_mesh := CylinderMesh.new()
+	stem_mesh.top_radius = 0.06
+	stem_mesh.bottom_radius = 0.09
+	stem_mesh.height = 1.15
+	stem_mesh.material = brass_mat
+	var stem := MeshInstance3D.new()
+	stem.mesh = stem_mesh
+	stem.position = Vector3(0.0, 6.18, 0.0)
+	stem.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root_ceil.add_child(stem)
+
+	var ring_mesh := TorusMesh.new()
+	ring_mesh.inner_radius = 1.28
+	ring_mesh.outer_radius = 1.44
+	ring_mesh.rings = 20
+	ring_mesh.ring_segments = 8
+	ring_mesh.material = brass_mat
+	var ring := MeshInstance3D.new()
+	ring.mesh = ring_mesh
+	ring.position = Vector3(0.0, 5.65, 0.0)
+	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	root_ceil.add_child(ring)
+
+	var bulb_mesh := SphereMesh.new()
+	bulb_mesh.radius = 0.10
+	bulb_mesh.height = 0.24
+	bulb_mesh.radial_segments = 8
+	bulb_mesh.rings = 6
+	bulb_mesh.material = bulb_mat
+	for i in range(8):
+		var a := float(i) * TAU / 8.0
+		var bulb := MeshInstance3D.new()
+		bulb.mesh = bulb_mesh
+		bulb.position = Vector3(cos(a) * 1.36, 5.84, sin(a) * 1.36)
+		bulb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root_ceil.add_child(bulb)
+
+	return root_ceil

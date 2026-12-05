@@ -364,13 +364,13 @@ func _resolve_animation_player() -> void:
 		var anim := _anim_player.get_animation(ANIM_RUN)
 		if anim != null:
 			anim.loop_mode = Animation.LOOP_LINEAR
-	# Subtle cool rim lighting & contrast lift so mouse soldiers read sharply on snow and dark wood
-	VisualPolish.polish_character_materials(_visual_root, 0.48, 0.34, Color(1.08, 1.06, 1.12, 1.0))
+	# Subtle cool rim lighting so mouse soldiers read sharply on snow and wood without looking artificially lit
+	VisualPolish.polish_character_materials(_visual_root, 0.34, 0.28, Color(1.04, 1.03, 1.05, 1.0))
 
 
 func _build_grounding_visuals() -> void:
 	if _contact_shadow == null:
-		_contact_shadow = VisualPolish.create_contact_shadow(0.62, 0.50, Color(0.05, 0.075, 0.15, 1.0), "MouseContactShadow")
+		_contact_shadow = VisualPolish.create_contact_shadow(0.64, 0.54, Color(0.045, 0.045, 0.065, 1.0), "MouseContactShadow")
 		add_child(_contact_shadow)
 
 

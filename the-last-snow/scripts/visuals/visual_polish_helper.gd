@@ -8,6 +8,7 @@ extends RefCounted
 
 static var _contact_shadow_tex: ImageTexture = null
 static var _hero_ring_tex: ImageTexture = null
+static var _soft_glow_tex: ImageTexture = null
 static var _snowball_normal_tex: NoiseTexture2D = null
 
 
@@ -63,10 +64,63 @@ static func get_hero_ring_texture() -> ImageTexture:
 	return _hero_ring_tex
 
 
+static func get_soft_glow_texture() -> ImageTexture:
+	if _soft_glow_tex != null:
+		return _soft_glow_tex
+	var sz := 64
+	var bytes := PackedByteArray()
+	bytes.resize(sz * sz * 4)
+	var half := float(sz - 1) * 0.5
+	for y in range(sz):
+		for x in range(sz):
+			var dx := (float(x) - half) / half
+			var dy := (float(y) - half) / half
+			var r := sqrt(dx * dx + dy * dy)
+			var halo := exp(-r * r * 5.2) * 0.72 + exp(-r * r * 18.0) * 0.28
+			var fade := clampf(1.0 - smoothstep(0.68, 1.0, r), 0.0, 1.0)
+			var a := clampf(halo * fade, 0.0, 1.0)
+			var idx := (y * sz + x) * 4
+			bytes[idx] = 255
+			bytes[idx + 1] = 255
+			bytes[idx + 2] = 255
+			bytes[idx + 3] = clampi(int(roundf(a * 255.0)), 0, 255)
+	var img := Image.create_from_data(sz, sz, false, Image.FORMAT_RGBA8, bytes)
+	_soft_glow_tex = ImageTexture.create_from_image(img)
+	return _soft_glow_tex
+
+
+static func create_soft_glow_sprite(
+	size: float,
+	color: Color,
+	opacity: float = 0.28,
+	node_name: String = "SoftGlow"
+) -> MeshInstance3D:
+	var quad := QuadMesh.new()
+	quad.size = Vector2(size, size)
+
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	mat.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	mat.billboard_keep_scale = true
+	mat.albedo_texture = get_soft_glow_texture()
+	mat.albedo_color = Color(color.r, color.g, color.b, clampf(opacity, 0.0, 1.0))
+	mat.render_priority = 3
+	quad.material = mat
+
+	var mi := MeshInstance3D.new()
+	mi.name = node_name
+	mi.mesh = quad
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return mi
+
+
 static func create_contact_shadow(
 	radius: float,
-	opacity: float = 0.48,
-	tint: Color = Color(0.05, 0.075, 0.145, 1.0),
+	opacity: float = 0.50,
+	tint: Color = Color(0.045, 0.045, 0.065, 1.0),
 	node_name: String = "ContactShadow"
 ) -> MeshInstance3D:
 	var quad := PlaneMesh.new()
@@ -129,17 +183,17 @@ static func create_natural_snowball_material() -> StandardMaterial3D:
 		_snowball_normal_tex.noise = noise
 
 	var mat := StandardMaterial3D.new()
-	mat.albedo_color = Color(0.83, 0.87, 0.92, 1.0)
-	mat.roughness = 0.90
+	mat.albedo_color = Color(0.84, 0.875, 0.91, 1.0)
+	mat.roughness = 0.93
 	mat.metallic = 0.0
-	mat.metallic_specular = 0.22
+	mat.metallic_specular = 0.15
 	mat.emission_enabled = false
 	mat.normal_enabled = true
-	mat.normal_scale = 0.65
+	mat.normal_scale = 0.72
 	mat.normal_texture = _snowball_normal_tex
 	mat.rim_enabled = true
-	mat.rim = 0.22
-	mat.rim_tint = 0.30
+	mat.rim = 0.16
+	mat.rim_tint = 0.25
 	return mat
 
 
