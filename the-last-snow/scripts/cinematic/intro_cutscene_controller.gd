@@ -59,6 +59,9 @@ var _glass_burst: CPUParticles3D = null
 var _magic_burst: CPUParticles3D = null
 var _cinematic_mouse: Node3D = null
 var _glowing_eyes: Node3D = null
+var has_scout_mouse_handoff: bool = false
+var scout_mouse_handoff_pos: Vector3 = Vector3(-12.5, 0.0, -10.65)
+var _scout_mouse_revealed: bool = false
 
 # Cached markers
 var _stone_start: Vector3 = Vector3(21.0, 5.4, -7.2)
@@ -115,6 +118,8 @@ func start_intro() -> void:
 	is_playing = true
 	current_time = 0.0
 	current_scene_index = 1
+	has_scout_mouse_handoff = false
+	_scout_mouse_revealed = false
 	_fired_cues.clear()
 	_tick_accum = 0.0
 	_shake_intensity = 0.0
@@ -220,6 +225,14 @@ func finish_intro(was_skipped: bool = false) -> void:
 	has_finished = true
 	is_playing = false
 	_shake_intensity = 0.0
+
+	# Preserve the emerged scout mouse position so gameplay spawns him right where he stood!
+	if _scout_mouse_revealed:
+		has_scout_mouse_handoff = true
+		if _cinematic_mouse != null and is_instance_valid(_cinematic_mouse):
+			scout_mouse_handoff_pos = Vector3(_cinematic_mouse.global_position.x, 0.0, _cinematic_mouse.global_position.z)
+	else:
+		has_scout_mouse_handoff = false
 
 	_cleanup_cinematic_entities()
 
@@ -449,7 +462,9 @@ func _step_scene5_magic_snow(_delta: float) -> void:
 		var castle_t := clampf((wave_r - 10.5) / 8.5, 0.0, 1.0)
 		_parlor.set_castle_lights_intensity(castle_t)
 		# Settle snow globe glow & smoothly transition ambient fill into final gameplay lighting
-		_parlor.set_globe_magic_light(lerpf(2.1, 0.92, t), lerpf(10.0, 6.8, t))
+		var target_globe_e: float = _parlor.get_base_globe_light_energy() if _parlor.has_method("get_base_globe_light_energy") else 0.88
+		var target_globe_r: float = _parlor.get_base_globe_light_range() if _parlor.has_method("get_base_globe_light_range") else 6.2
+		_parlor.set_globe_magic_light(lerpf(2.1, target_globe_e, t), lerpf(10.0, target_globe_r, t))
 		if _parlor.has_method("set_festive_atmosphere_blend"):
 			_parlor.call("set_festive_atmosphere_blend", smoothstep(0.0, 1.0, t))
 		# Warm up fireplace embers to normal level
@@ -509,21 +524,24 @@ func _step_scene7_mouse_army(_delta: float) -> void:
 
 	var t := clampf((current_time - T_SCENE7_MOUSE) / (T_SCENE8_TRANSITION - T_SCENE7_MOUSE), 0.0, 1.0)
 
-	# Glowing eyes pulse inside dark hole before soldier steps out
+	# Hide temporary eyes so the mouse standing cleanly beside Hole_A is the focus
 	if _glowing_eyes != null:
-		_glowing_eyes.visible = t < 0.55
+		_glowing_eyes.visible = false
 
-	# Mouse Soldier marches out of Hole_A onto the snow (cinematic only, never attacks castle!)
+	# Mouse Soldier stands proudly right next to Hole_A and smoothly raises his sword in a battle rally!
 	if _cinematic_mouse != null and is_instance_valid(_cinematic_mouse):
-		var step_t := clampf((t - 0.28) / 0.52, 0.0, 1.0)
-		var start_p := Vector3(-14.2, 0.0, -13.15)
-		var end_p := Vector3(-12.6, 0.0, -10.8)
-		_cinematic_mouse.global_position = start_p.lerp(end_p, smoothstep(0.0, 1.0, step_t))
-		if step_t >= 0.99 and _cinematic_mouse.has_method("set_cinematic_idle"):
-			_cinematic_mouse.call("set_cinematic_idle")
+		var stand_p := Vector3(-12.85, 0.0, -11.35)
+		_cinematic_mouse.visible = true
+		_scout_mouse_revealed = true
+		_cinematic_mouse.global_position = stand_p
+		scout_mouse_handoff_pos = stand_p
+		var raise_t := clampf((t - 0.08) / 0.30, 0.0, 1.0)
+		var rally_time := maxf(0.0, current_time - (T_SCENE7_MOUSE + 1.2))
+		if _cinematic_mouse.has_method("set_cinematic_sword_rally"):
+			_cinematic_mouse.call("set_cinematic_sword_rally", raise_t, rally_time)
 
-	var cam_pos := Vector3(-10.2, 2.0, -8.2).lerp(Vector3(-9.6, 2.25, -7.2), smoothstep(0.0, 1.0, t))
-	_set_intro_cam(cam_pos, Vector3(-13.3, 0.85, -11.9))
+	var cam_pos := Vector3(-10.2, 2.0, -8.3).lerp(Vector3(-9.8, 2.08, -7.7), smoothstep(0.0, 1.0, t))
+	_set_intro_cam(cam_pos, Vector3(-12.9, 0.92, -11.4))
 
 
 func _step_scene8_gameplay_transition(_delta: float) -> void:
@@ -531,9 +549,18 @@ func _step_scene8_gameplay_transition(_delta: float) -> void:
 	var t := clampf((current_time - T_SCENE8_TRANSITION) / (T_FINISH - T_SCENE8_TRANSITION), 0.0, 1.0)
 
 	if _fire_once(&"prep_transition"):
-		_cleanup_cinematic_entities()
+		if _glowing_eyes != null and is_instance_valid(_glowing_eyes):
+			_glowing_eyes.visible = false
 		if _player != null:
 			_player.place_at(_player_spawn_pos, Vector3(0.0, 0.0, -1.0))
+
+	# Keep the scout mouse visible on RouteA holding his battle stance during the camera glide
+	if _cinematic_mouse != null and is_instance_valid(_cinematic_mouse):
+		var lower_t := clampf(1.0 - t * 1.4, 0.0, 1.0)
+		if lower_t > 0.05 and _cinematic_mouse.has_method("set_cinematic_sword_rally"):
+			_cinematic_mouse.call("set_cinematic_sword_rally", lower_t, 0.0)
+		elif _cinematic_mouse.has_method("set_cinematic_march"):
+			_cinematic_mouse.call("set_cinematic_march", 0.72)
 
 	if _parlor != null:
 		var from_pos := Vector3(-3.2, 3.0, 7.6)
@@ -648,12 +675,15 @@ func _spawn_cinematic_mouse_reveal() -> void:
 	host.add_child(_glowing_eyes)
 	_glowing_eyes.global_position = Vector3(-14.2, 0.0, -13.15)
 
-	# Cinematic Mouse Soldier emerging from Hole_A
+	# Cinematic Mouse Soldier standing right next to Hole_A ready to raise his sword
 	_cinematic_mouse = MouseSoldierScene.instantiate()
 	_cinematic_mouse.name = "CinematicMouseSoldier"
+	_cinematic_mouse.visible = true
 	host.add_child(_cinematic_mouse)
 	if _cinematic_mouse.has_method("setup_cinematic"):
-		_cinematic_mouse.call("setup_cinematic", Vector3(-14.2, 0.0, -13.15), Vector3(0.55, 0.0, 0.83))
+		_cinematic_mouse.call("setup_cinematic", Vector3(-12.85, 0.0, -11.35), Vector3(0.55, 0.0, 0.83))
+	_scout_mouse_revealed = true
+	scout_mouse_handoff_pos = Vector3(-12.85, 0.0, -11.35)
 
 
 func _cleanup_cinematic_entities() -> void:

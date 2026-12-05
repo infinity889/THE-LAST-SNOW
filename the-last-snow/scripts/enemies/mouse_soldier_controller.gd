@@ -25,16 +25,17 @@ signal defeated(enemy: Node3D)
 signal attacked_castle(enemy: Node3D, damage: float)
 
 @export_group("Stats")
-@export var max_hp: float = 30.0
-@export var base_speed: float = 2.5
+@export var max_hp: float = 15.0
+@export var base_speed: float = 1.65
 @export var castle_attack_damage: float = 5.0
 @export var attack_interval: float = 1.5
 @export var hit_radius: float = 0.58
+@export var hit_height: float = 1.38
 @export var gravity: float = 24.0
 @export var rotation_speed: float = 10.0
 
 var state: EnemyState = EnemyState.MOVE
-var current_hp: float = 30.0
+var current_hp: float = 15.0
 var is_tutorial_mouse: bool = false
 var is_cinematic_mouse: bool = false
 var current_speed_multiplier: float = 1.0
@@ -46,6 +47,7 @@ var _castle_health: Node = null
 var _arena_bounds: Rect2 = Rect2(-16.5, -13.5, 33.0, 27.0)
 
 var _visual_root: Node3D = null
+var _skeleton: Skeleton3D = null
 var _anim_player: AnimationPlayer = null
 var _contact_shadow: MeshInstance3D = null
 
@@ -121,16 +123,66 @@ func setup_cinematic(spawn_pos: Vector3, face_dir: Vector3) -> void:
 	var fd := Vector3(face_dir.x, 0.0, face_dir.z)
 	_facing_dir = fd.normalized() if fd.length_squared() > 0.001 else Vector3.FORWARD
 	_snap_visual_facing()
-	_play_run_anim(0.85)
+	# Start still (not running in place) until the emergence walk begins
+	if _anim_player != null:
+		_anim_player.stop()
+	if _skeleton != null:
+		_skeleton.reset_bone_poses()
 
 
 func set_cinematic_idle() -> void:
 	if _anim_player != null:
-		_anim_player.pause()
+		_anim_player.stop()
+	if _skeleton != null:
+		_skeleton.reset_bone_poses()
 
 
-func set_cinematic_march(speed_scale_val: float = 0.95) -> void:
+func set_cinematic_march(speed_scale_val: float = 0.55) -> void:
+	if _skeleton != null:
+		_skeleton.reset_bone_poses()
 	_play_run_anim(speed_scale_val)
+
+
+## Dramatic battle-cry pose: mouse stops cleanly and raises his sword high into the air!
+func set_cinematic_sword_rally(raise_blend: float, rally_time: float = 0.0) -> void:
+	if _anim_player != null and _anim_player.is_playing():
+		_anim_player.stop()
+	if _skeleton == null:
+		return
+	_skeleton.reset_bone_poses()
+
+	var b := clampf(raise_blend, 0.0, 1.0)
+	var ease_b := b * b * (3.0 - 2.0 * b)
+	# Subtle energetic sword pump once raised high
+	var pump := sin(rally_time * 9.0) * 0.10 * clampf((b - 0.75) / 0.25, 0.0, 1.0)
+
+	# Lift right arm OUTWARD & HIGH UP (+Z rotates +X toward +Y), counter-rotating wrist so sword points straight skyward!
+	_rotate_bone_in_skeleton_space("Shoulder_R", Vector3(0.0, 0.0, 1.0), 0.22 * ease_b)
+	_rotate_bone_in_skeleton_space("UpperArm_R", Vector3(0.0, 0.0, 1.0), (1.82 + pump) * ease_b)
+	_rotate_bone_in_skeleton_space("UpperArm_R", Vector3(1.0, 0.0, 0.0), 0.35 * ease_b)
+	_rotate_bone_in_skeleton_space("Forearm_R", Vector3(0.0, 0.0, 1.0), 0.12 * ease_b)
+	_rotate_bone_in_skeleton_space("Hand_R", Vector3(0.0, 0.0, 1.0), -0.95 * ease_b)
+	_rotate_bone_in_skeleton_space("Sword", Vector3(0.0, 0.0, 1.0), -0.45 * ease_b)
+
+	# Proud chest lift, head tilted UP in a battle cry, left arm pulled back into a clenched fist
+	_rotate_bone_in_skeleton_space("Chest", Vector3(1.0, 0.0, 0.0), 0.12 * ease_b)
+	_rotate_bone_in_skeleton_space("Head", Vector3(1.0, 0.0, 0.0), 0.22 * ease_b)
+	_rotate_bone_in_skeleton_space("UpperArm_L", Vector3(1.0, 0.0, 0.0), -0.25 * ease_b)
+	_rotate_bone_in_skeleton_space("UpperArm_L", Vector3(0.0, 0.0, 1.0), -0.22 * ease_b)
+	_rotate_bone_in_skeleton_space("Forearm_L", Vector3(1.0, 0.0, 0.0), 0.45 * ease_b)
+
+
+func _rotate_bone_in_skeleton_space(bone_name: String, skel_axis: Vector3, radians: float) -> void:
+	if _skeleton == null or absf(radians) < 0.0001:
+		return
+	var idx := _skeleton.find_bone(bone_name)
+	if idx < 0:
+		return
+	var parent_idx := _skeleton.get_bone_parent(idx)
+	var parent_basis := _skeleton.get_bone_global_pose(parent_idx).basis if parent_idx >= 0 else Basis.IDENTITY
+	var local_axis := (parent_basis.inverse() * skel_axis).normalized()
+	var cur_rot := _skeleton.get_bone_pose_rotation(idx)
+	_skeleton.set_bone_pose_rotation(idx, Quaternion(local_axis, radians) * cur_rot)
 
 
 func get_available_animations() -> PackedStringArray:
@@ -287,7 +339,7 @@ func _compute_move_velocity(delta: float) -> Vector3:
 	if is_tutorial_mouse:
 		effective_speed *= 0.62
 
-	_play_run_anim(clampf(effective_speed / 2.2, 0.45, 1.65))
+	_play_run_anim(clampf(effective_speed / 1.65, 0.45, 1.55))
 	return move_dir * effective_speed
 
 
@@ -359,6 +411,7 @@ func _get_current_target() -> Vector3:
 func _resolve_animation_player() -> void:
 	if _visual_root == null:
 		return
+	_skeleton = _visual_root.find_child("Skeleton3D", true, false) as Skeleton3D
 	_anim_player = _visual_root.find_child("AnimationPlayer", true, false) as AnimationPlayer
 	if _anim_player != null and _anim_player.has_animation(ANIM_RUN):
 		var anim := _anim_player.get_animation(ANIM_RUN)
