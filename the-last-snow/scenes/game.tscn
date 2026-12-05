@@ -1,0 +1,497 @@
+[gd_scene load_steps=36 format=3]
+
+[ext_resource type="PackedScene" path="res://scenes/props/base.tscn" id="1_base_scene"]
+[ext_resource type="Script" path="res://scripts/core/game_manager.gd" id="2_game_manager"]
+[ext_resource type="Script" path="res://scripts/world/arena_route.gd" id="3_arena_route"]
+[ext_resource type="Script" path="res://scripts/world/build_slot.gd" id="4_build_slot"]
+[ext_resource type="Script" path="res://scripts/world/heat_zone.gd" id="5_heat_zone"]
+[ext_resource type="Script" path="res://scripts/world/snow_globe.gd" id="6_snow_globe"]
+[ext_resource type="Script" path="res://scripts/snow/snow_grid.gd" id="7_snow_grid"]
+[ext_resource type="PackedScene" path="res://scenes/player/nutcracker.tscn" id="8_nutcracker_scene"]
+[ext_resource type="Script" path="res://scripts/building/building_system.gd" id="9_building_system"]
+[ext_resource type="Script" path="res://scripts/core/wave_manager.gd" id="10_wave_manager"]
+[ext_resource type="Script" path="res://scripts/enemies/boss_encounter.gd" id="11_boss_encounter"]
+[ext_resource type="Script" path="res://scripts/ui/tutorial_controller.gd" id="12_tutorial_controller"]
+[ext_resource type="Script" path="res://scripts/audio/audio_manager.gd" id="13_audio_manager"]
+[ext_resource type="Script" path="res://scripts/ui/game_ui.gd" id="14_game_ui"]
+
+[sub_resource type="Environment" id="Env_LivingRoom"]
+background_mode = 1
+background_color = Color(0.12549, 0.168627, 0.231373, 1)
+ambient_light_source = 2
+ambient_light_color = Color(0.75, 0.8, 0.9, 1)
+ambient_light_energy = 0.55
+
+[sub_resource type="StandardMaterial3D" id="Mat_Parquet"]
+albedo_color = Color(0.407843, 0.278431, 0.2, 1)
+roughness = 0.82
+
+[sub_resource type="StandardMaterial3D" id="Mat_BorderWood"]
+albedo_color = Color(0.24, 0.16, 0.12, 1)
+roughness = 0.85
+
+[sub_resource type="StandardMaterial3D" id="Mat_MouseHole"]
+albedo_color = Color(0.09, 0.08, 0.11, 1)
+roughness = 0.95
+
+[sub_resource type="StandardMaterial3D" id="Mat_BuildSlot"]
+transparency = 1
+albedo_color = Color(0.831373, 0.67451, 0.384314, 0.38)
+roughness = 0.6
+
+[sub_resource type="StandardMaterial3D" id="Mat_HeatGlow"]
+transparency = 1
+albedo_color = Color(0.95, 0.42, 0.15, 0.28)
+emission_enabled = true
+emission = Color(0.95, 0.42, 0.15, 1)
+emission_energy_multiplier = 0.7
+
+[sub_resource type="StandardMaterial3D" id="Mat_FurnaceTile"]
+albedo_color = Color(0.55, 0.22, 0.18, 1)
+roughness = 0.5
+
+[sub_resource type="StandardMaterial3D" id="Mat_SnowGlobeGlass"]
+transparency = 1
+albedo_color = Color(0.75, 0.9, 1.0, 0.52)
+emission_enabled = true
+emission = Color(0.513726, 0.705882, 0.831373, 1)
+emission_energy_multiplier = 0.45
+roughness = 0.15
+
+[sub_resource type="StandardMaterial3D" id="Mat_GlobePedestal"]
+albedo_color = Color(0.831373, 0.67451, 0.384314, 1)
+metallic = 0.4
+roughness = 0.35
+
+[sub_resource type="StandardMaterial3D" id="Mat_TreeGreen"]
+albedo_color = Color(0.14, 0.34, 0.2, 1)
+roughness = 0.85
+
+[sub_resource type="BoxMesh" id="Mesh_Floor"]
+size = Vector3(24, 0.4, 18)
+
+[sub_resource type="BoxShape3D" id="Shape_Floor"]
+size = Vector3(24, 0.4, 18)
+
+[sub_resource type="BoxMesh" id="Mesh_BorderLong"]
+size = Vector3(25.2, 6.0, 0.6)
+
+[sub_resource type="BoxShape3D" id="Shape_BorderLong"]
+size = Vector3(25.2, 6.0, 0.6)
+
+[sub_resource type="BoxMesh" id="Mesh_BorderShort"]
+size = Vector3(0.6, 6.0, 18.0)
+
+[sub_resource type="BoxShape3D" id="Shape_BorderShort"]
+size = Vector3(0.6, 6.0, 18.0)
+
+[sub_resource type="CylinderMesh" id="Mesh_MouseHole"]
+top_radius = 0.85
+bottom_radius = 0.95
+height = 0.18
+
+[sub_resource type="BoxMesh" id="Mesh_BuildSlot"]
+size = Vector3(1.5, 0.06, 1.5)
+
+[sub_resource type="CylinderMesh" id="Mesh_HeatDisk"]
+top_radius = 3.4
+bottom_radius = 3.4
+height = 0.04
+
+[sub_resource type="BoxMesh" id="Mesh_FurnaceProp"]
+size = Vector3(2.0, 4.8, 3.0)
+
+[sub_resource type="SphereMesh" id="Mesh_GlobeSphere"]
+radius = 0.85
+height = 1.7
+
+[sub_resource type="CylinderMesh" id="Mesh_GlobeBase"]
+top_radius = 0.72
+bottom_radius = 0.9
+height = 0.45
+
+[sub_resource type="CylinderMesh" id="Mesh_TreeCone"]
+top_radius = 0.12
+bottom_radius = 2.1
+height = 7.4
+
+[node name="Game" type="Node3D"]
+
+[node name="World" type="Node3D" parent="."]
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="World"]
+environment = SubResource("Env_LivingRoom")
+
+[node name="DirectionalLight3D" type="DirectionalLight3D" parent="World"]
+transform = Transform3D(0.906308, -0.323744, 0.271654, 0, 0.642788, 0.766044, -0.422618, -0.694272, 0.582563, 4, 14, 8)
+light_color = Color(1, 0.94, 0.84, 1)
+light_energy = 1.15
+shadow_enabled = true
+
+[node name="Camera3D" type="Camera3D" parent="World"]
+transform = Transform3D(1, 0, 0, 0, 0.573576, 0.819152, 0, -0.819152, 0.573576, 0, 22, 15.5)
+projection = 1
+current = false
+size = 19.0
+near = 0.5
+far = 100.0
+
+[node name="Floor" type="StaticBody3D" parent="World"]
+collision_layer = 1
+collision_mask = 0
+
+[node name="ParquetMesh" type="MeshInstance3D" parent="World/Floor"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.2, 0)
+mesh = SubResource("Mesh_Floor")
+surface_material_override/0 = SubResource("Mat_Parquet")
+
+[node name="FloorCollision" type="CollisionShape3D" parent="World/Floor"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, -0.2, 0)
+shape = SubResource("Shape_Floor")
+
+[node name="Borders" type="Node3D" parent="World"]
+
+[node name="NorthWall" type="StaticBody3D" parent="World/Borders"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.0, -9.3)
+collision_layer = 1
+collision_mask = 0
+
+[node name="Mesh" type="MeshInstance3D" parent="World/Borders/NorthWall"]
+mesh = SubResource("Mesh_BorderLong")
+surface_material_override/0 = SubResource("Mat_BorderWood")
+
+[node name="Collision" type="CollisionShape3D" parent="World/Borders/NorthWall"]
+shape = SubResource("Shape_BorderLong")
+
+[node name="SouthWall" type="StaticBody3D" parent="World/Borders"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3.0, 9.3)
+collision_layer = 1
+collision_mask = 0
+
+[node name="Mesh" type="MeshInstance3D" parent="World/Borders/SouthWall"]
+mesh = SubResource("Mesh_BorderLong")
+surface_material_override/0 = SubResource("Mat_BorderWood")
+
+[node name="Collision" type="CollisionShape3D" parent="World/Borders/SouthWall"]
+shape = SubResource("Shape_BorderLong")
+
+[node name="WestWall" type="StaticBody3D" parent="World/Borders"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -12.3, 3.0, 0)
+collision_layer = 1
+collision_mask = 0
+
+[node name="Mesh" type="MeshInstance3D" parent="World/Borders/WestWall"]
+mesh = SubResource("Mesh_BorderShort")
+surface_material_override/0 = SubResource("Mat_BorderWood")
+
+[node name="Collision" type="CollisionShape3D" parent="World/Borders/WestWall"]
+shape = SubResource("Shape_BorderShort")
+
+[node name="EastWall" type="StaticBody3D" parent="World/Borders"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 12.3, 3.0, 0)
+collision_layer = 1
+collision_mask = 0
+
+[node name="Mesh" type="MeshInstance3D" parent="World/Borders/EastWall"]
+mesh = SubResource("Mesh_BorderShort")
+surface_material_override/0 = SubResource("Mat_BorderWood")
+
+[node name="Collision" type="CollisionShape3D" parent="World/Borders/EastWall"]
+shape = SubResource("Shape_BorderShort")
+
+[node name="CustomBlenderMap" type="Node3D" parent="World"]
+
+[node name="Decor" type="Node3D" parent="World"]
+
+[node name="ChristmasTree" type="MeshInstance3D" parent="World/Decor"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -10.2, 3.7, 6.8)
+mesh = SubResource("Mesh_TreeCone")
+surface_material_override/0 = SubResource("Mat_TreeGreen")
+
+[node name="FurnaceProp" type="MeshInstance3D" parent="World/Decor"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 11.4, 2.4, 3.0)
+mesh = SubResource("Mesh_FurnaceProp")
+surface_material_override/0 = SubResource("Mat_FurnaceTile")
+
+[node name="SnowGrid" type="Node3D" parent="World"]
+script = ExtResource("7_snow_grid")
+routes_root_path = NodePath("../Routes")
+heat_zones_root_path = NodePath("../HeatZones")
+base_path = NodePath("../Base")
+auto_initialize_from_world = true
+
+[node name="Base" parent="World" instance=ExtResource("1_base_scene")]
+
+[node name="HeatZones" type="Node3D" parent="World"]
+
+[node name="FurnaceZone" type="Node3D" parent="World/HeatZones"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 8.6, 0, 3.0)
+script = ExtResource("5_heat_zone")
+heat_radius = 3.4
+snow_grid_path = NodePath("../../SnowGrid")
+game_manager_path = NodePath("../../../GameManager")
+
+[node name="HeatIndicator" type="MeshInstance3D" parent="World/HeatZones/FurnaceZone"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.03, 0)
+mesh = SubResource("Mesh_HeatDisk")
+surface_material_override/0 = SubResource("Mat_HeatGlow")
+
+[node name="WarmGlow" type="OmniLight3D" parent="World/HeatZones/FurnaceZone"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.4, 1.6, 0)
+light_color = Color(1, 0.56, 0.25, 1)
+light_energy = 1.6
+shadow_enabled = false
+omni_range = 6.5
+
+[node name="SnowGlobe" type="Node3D" parent="World"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -7.2)
+script = ExtResource("6_snow_globe")
+safe_radius = 2.5
+snow_grid_path = NodePath("../SnowGrid")
+game_manager_path = NodePath("../../GameManager")
+
+[node name="Pedestal" type="MeshInstance3D" parent="World/SnowGlobe"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.225, 0)
+mesh = SubResource("Mesh_GlobeBase")
+surface_material_override/0 = SubResource("Mat_GlobePedestal")
+
+[node name="GlassDome" type="MeshInstance3D" parent="World/SnowGlobe"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1.15, 0)
+mesh = SubResource("Mesh_GlobeSphere")
+surface_material_override/0 = SubResource("Mat_SnowGlobeGlass")
+
+[node name="Routes" type="Node3D" parent="World"]
+
+[node name="RouteA" type="Node3D" parent="World/Routes"]
+script = ExtResource("3_arena_route")
+route_id = &"A"
+
+[node name="HoleVisual" type="MeshInstance3D" parent="World/Routes/RouteA"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -10.5, 0.09, -7.2)
+mesh = SubResource("Mesh_MouseHole")
+surface_material_override/0 = SubResource("Mat_MouseHole")
+
+[node name="WP0_Spawn" type="Marker3D" parent="World/Routes/RouteA"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -10.5, 0, -7.2)
+
+[node name="WP1" type="Marker3D" parent="World/Routes/RouteA"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -6.8, 0, -4.8)
+
+[node name="WP2" type="Marker3D" parent="World/Routes/RouteA"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.8, 0, -2.5)
+
+[node name="WP3_Base" type="Marker3D" parent="World/Routes/RouteA"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -1.5, 0, -1.0)
+
+[node name="RouteB" type="Node3D" parent="World/Routes"]
+script = ExtResource("3_arena_route")
+route_id = &"B"
+
+[node name="HoleVisual" type="MeshInstance3D" parent="World/Routes/RouteB"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 10.5, 0.09, -7.2)
+mesh = SubResource("Mesh_MouseHole")
+surface_material_override/0 = SubResource("Mat_MouseHole")
+
+[node name="WP0_Spawn" type="Marker3D" parent="World/Routes/RouteB"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 10.5, 0, -7.2)
+
+[node name="WP1" type="Marker3D" parent="World/Routes/RouteB"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6.8, 0, -4.8)
+
+[node name="WP2" type="Marker3D" parent="World/Routes/RouteB"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.8, 0, -2.5)
+
+[node name="WP3_Base" type="Marker3D" parent="World/Routes/RouteB"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 1.5, 0, -1.0)
+
+[node name="RouteC" type="Node3D" parent="World/Routes"]
+script = ExtResource("3_arena_route")
+route_id = &"C"
+
+[node name="HoleVisual" type="MeshInstance3D" parent="World/Routes/RouteC"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.09, 7.8)
+mesh = SubResource("Mesh_MouseHole")
+surface_material_override/0 = SubResource("Mat_MouseHole")
+
+[node name="WP0_Spawn" type="Marker3D" parent="World/Routes/RouteC"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 7.8)
+
+[node name="WP1" type="Marker3D" parent="World/Routes/RouteC"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 5.2)
+
+[node name="WP2" type="Marker3D" parent="World/Routes/RouteC"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 3.0)
+
+[node name="WP3_Base" type="Marker3D" parent="World/Routes/RouteC"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1.7)
+
+[node name="BuildSlots" type="Node3D" parent="World"]
+
+[node name="Slot_A1" type="Node3D" parent="World/BuildSlots"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -6.8, 0, -4.8)
+script = ExtResource("4_build_slot")
+slot_id = &"A1"
+
+[node name="Pad" type="MeshInstance3D" parent="World/BuildSlots/Slot_A1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.18, 0)
+mesh = SubResource("Mesh_BuildSlot")
+surface_material_override/0 = SubResource("Mat_BuildSlot")
+
+[node name="Slot_A2" type="Node3D" parent="World/BuildSlots"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -3.8, 0, -2.5)
+script = ExtResource("4_build_slot")
+slot_id = &"A2"
+
+[node name="Pad" type="MeshInstance3D" parent="World/BuildSlots/Slot_A2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.18, 0)
+mesh = SubResource("Mesh_BuildSlot")
+surface_material_override/0 = SubResource("Mat_BuildSlot")
+
+[node name="Slot_B1" type="Node3D" parent="World/BuildSlots"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 6.8, 0, -4.8)
+script = ExtResource("4_build_slot")
+slot_id = &"B1"
+
+[node name="Pad" type="MeshInstance3D" parent="World/BuildSlots/Slot_B1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.18, 0)
+mesh = SubResource("Mesh_BuildSlot")
+surface_material_override/0 = SubResource("Mat_BuildSlot")
+
+[node name="Slot_B2" type="Node3D" parent="World/BuildSlots"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 3.8, 0, -2.5)
+script = ExtResource("4_build_slot")
+slot_id = &"B2"
+
+[node name="Pad" type="MeshInstance3D" parent="World/BuildSlots/Slot_B2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.18, 0)
+mesh = SubResource("Mesh_BuildSlot")
+surface_material_override/0 = SubResource("Mat_BuildSlot")
+
+[node name="Slot_C1" type="Node3D" parent="World/BuildSlots"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 5.2)
+script = ExtResource("4_build_slot")
+slot_id = &"C1"
+
+[node name="Pad" type="MeshInstance3D" parent="World/BuildSlots/Slot_C1"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.18, 0)
+mesh = SubResource("Mesh_BuildSlot")
+surface_material_override/0 = SubResource("Mat_BuildSlot")
+
+[node name="Slot_C2" type="Node3D" parent="World/BuildSlots"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 3.0)
+script = ExtResource("4_build_slot")
+slot_id = &"C2"
+
+[node name="Pad" type="MeshInstance3D" parent="World/BuildSlots/Slot_C2"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.18, 0)
+mesh = SubResource("Mesh_BuildSlot")
+surface_material_override/0 = SubResource("Mat_BuildSlot")
+
+[node name="Slot_W" type="Node3D" parent="World/BuildSlots"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, -4.8, 0, 1.0)
+script = ExtResource("4_build_slot")
+slot_id = &"W"
+
+[node name="Pad" type="MeshInstance3D" parent="World/BuildSlots/Slot_W"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.18, 0)
+mesh = SubResource("Mesh_BuildSlot")
+surface_material_override/0 = SubResource("Mat_BuildSlot")
+
+[node name="Slot_E" type="Node3D" parent="World/BuildSlots"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 4.8, 0, 1.0)
+script = ExtResource("4_build_slot")
+slot_id = &"E"
+
+[node name="Pad" type="MeshInstance3D" parent="World/BuildSlots/Slot_E"]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0.18, 0)
+mesh = SubResource("Mesh_BuildSlot")
+surface_material_override/0 = SubResource("Mat_BuildSlot")
+
+[node name="Player" type="Node3D" parent="."]
+
+[node name="Nutcracker" parent="Player" instance=ExtResource("8_nutcracker_scene")]
+transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 2.4)
+snow_grid_path = NodePath("../../World/SnowGrid")
+projectiles_root_path = NodePath("../../Snowballs")
+game_manager_path = NodePath("../../GameManager")
+snow_globe_path = NodePath("../../World/SnowGlobe")
+camera_path = NodePath("HeadPivot/FirstPersonCamera")
+
+[node name="Snowballs" type="Node3D" parent="."]
+
+[node name="Buildings" type="Node3D" parent="."]
+
+[node name="Enemies" type="Node3D" parent="."]
+
+[node name="GameManager" type="Node" parent="."]
+script = ExtResource("2_game_manager")
+base_path = NodePath("../World/Base")
+snow_grid_path = NodePath("../World/SnowGrid")
+snow_globe_path = NodePath("../World/SnowGlobe")
+player_path = NodePath("../Player/Nutcracker")
+building_system_path = NodePath("../BuildingSystem")
+wave_manager_path = NodePath("../WaveManager")
+boss_encounter_path = NodePath("../BossEncounter")
+reset_container_paths = Array[NodePath]([NodePath("../Snowballs"), NodePath("../Buildings"), NodePath("../Enemies")])
+
+[node name="WaveManager" type="Node" parent="."]
+script = ExtResource("10_wave_manager")
+routes_root_path = NodePath("../World/Routes")
+enemies_root_path = NodePath("../Enemies")
+snow_grid_path = NodePath("../World/SnowGrid")
+base_path = NodePath("../World/Base")
+game_manager_path = NodePath("../GameManager")
+
+[node name="BuildingSystem" type="Node3D" parent="."]
+script = ExtResource("9_building_system")
+snow_grid_path = NodePath("../World/SnowGrid")
+player_path = NodePath("../Player/Nutcracker")
+game_manager_path = NodePath("../GameManager")
+slots_root_path = NodePath("../World/BuildSlots")
+buildings_root_path = NodePath("../Buildings")
+snow_globe_path = NodePath("../World/SnowGlobe")
+base_path = NodePath("../World/Base")
+camera_path = NodePath("../Player/Nutcracker/HeadPivot/FirstPersonCamera")
+
+[node name="BossEncounter" type="Node3D" parent="."]
+script = ExtResource("11_boss_encounter")
+game_manager_path = NodePath("../GameManager")
+snow_grid_path = NodePath("../World/SnowGrid")
+base_path = NodePath("../World/Base")
+player_path = NodePath("../Player/Nutcracker")
+wave_manager_path = NodePath("../WaveManager")
+enemies_root_path = NodePath("../Enemies")
+
+[node name="TutorialController" type="Node" parent="."]
+script = ExtResource("12_tutorial_controller")
+game_manager_path = NodePath("../GameManager")
+player_path = NodePath("../Player/Nutcracker")
+wave_manager_path = NodePath("../WaveManager")
+building_system_path = NodePath("../BuildingSystem")
+
+[node name="AudioManager" type="Node" parent="."]
+script = ExtResource("13_audio_manager")
+game_manager_path = NodePath("../GameManager")
+wave_manager_path = NodePath("../WaveManager")
+building_system_path = NodePath("../BuildingSystem")
+player_path = NodePath("../Player/Nutcracker")
+boss_encounter_path = NodePath("../BossEncounter")
+
+[node name="UI" type="CanvasLayer" parent="."]
+
+[node name="GameUI" type="Control" parent="UI"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+script = ExtResource("14_game_ui")
+game_manager_path = NodePath("../../GameManager")
+wave_manager_path = NodePath("../../WaveManager")
+building_system_path = NodePath("../../BuildingSystem")
+tutorial_controller_path = NodePath("../../TutorialController")
+snow_globe_path = NodePath("../../World/SnowGlobe")
+boss_encounter_path = NodePath("../../BossEncounter")
+audio_manager_path = NodePath("../../AudioManager")
+base_path = NodePath("../../World/Base")
