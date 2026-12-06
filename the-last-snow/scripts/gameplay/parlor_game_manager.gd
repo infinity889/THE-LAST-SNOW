@@ -65,8 +65,8 @@ signal enemy_defeated(total_defeated: int)
 
 @export var auto_start_on_ready: bool = true
 @export var default_first_person_view: bool = true
-@export var preparation_duration_sec: float = 20.0
-@export var boss_preparation_duration_sec: float = 20.0
+@export var preparation_duration_sec: float = 6.0
+@export var boss_preparation_duration_sec: float = 6.0
 
 const BOSS_SPAWN_POS := Vector3(0.0, 0.0, 11.2)
 const BOSS_INTRO_MARCH_POS := Vector3(0.0, 0.0, 9.0)
@@ -398,6 +398,19 @@ func _connect_signals() -> void:
 		player.repair_wall_requested.connect(func() -> void:
 			try_repair_targeted_wall()
 		)
+	if player.has_signal("stun_started"):
+		player.stun_started.connect(func(dur: float) -> void:
+			if hud != null:
+				hud.update_player_stun(dur, dur)
+				hud.show_toast(Loc.t(&"toast_player_stunned", [int(roundf(dur))]), 3.0)
+			if audio != null:
+				audio.play_sfx(&"boss_stun", 0.82, 0.2)
+		)
+	if player.has_signal("stun_ended"):
+		player.stun_ended.connect(func() -> void:
+			if hud != null:
+				hud.update_player_stun(0.0, 3.0)
+		)
 
 	if snow_globe != null:
 		snow_globe.recharge_updated.connect(func(rem: float, interval: float, prog: float, gstate: int) -> void:
@@ -575,6 +588,7 @@ func start_new_game_with_intro() -> void:
 	hud.set_defeat_visible(false)
 	hud.set_victory_visible(false)
 	hud.set_boss_bar_visible(false)
+	hud.update_player_stun(0.0, 3.0)
 	hud.hide_wave_status()
 	hud.hide_wave_announcement()
 	hud.hide_gift_countdown()
@@ -609,6 +623,7 @@ func restart_game(replay_intro: bool = false) -> void:
 		hud.set_defeat_visible(false)
 		hud.set_victory_visible(false)
 		hud.set_boss_bar_visible(false)
+		hud.update_player_stun(0.0, 3.0)
 		hud.hide_wave_status()
 		hud.hide_wave_announcement()
 		hud.hide_gift_countdown()
@@ -669,6 +684,8 @@ func _reset_run_state() -> void:
 		fireplace_heat.reset_state()
 	if castle_walls != null:
 		castle_walls.reset_to_pre_cinematic()
+	if snow_grid != null:
+		snow_grid.set_map_ice_active(false, true)
 	if audio != null:
 		audio.set_music_ducked(false)
 
@@ -924,6 +941,8 @@ func step_gameplay_progression(delta: float) -> void:
 	# Keep Christmas Blessings HUD buff timers, countdown & FP gift tracker synchronized
 	_sync_gift_and_buff_hud()
 	_sync_tutorial_scout_tracker()
+	if hud != null and player != null:
+		hud.update_player_stun(player.get_stun_time_remaining(), player.get_stun_duration())
 
 
 # ==============================================================================
@@ -937,6 +956,7 @@ func _on_intro_finished(_was_skipped: bool) -> void:
 	hud.set_defeat_visible(false)
 	hud.set_victory_visible(false)
 	hud.set_boss_bar_visible(false)
+	hud.update_player_stun(0.0, 3.0)
 	hud.hide_wave_status()
 	hud.hide_wave_announcement()
 	hud.hide_gift_countdown()
@@ -1153,7 +1173,7 @@ func _start_preparation(prep_state: GameState, duration: float) -> void:
 		)
 	_sync_gift_and_buff_hud()
 	if audio != null:
-		audio.start_music(false)
+		audio.start_preparation_music()
 	preparation_started.emit(preparation_time_remaining)
 
 
@@ -1202,6 +1222,9 @@ func start_boss_intro() -> void:
 	_sync_mouse_capture()
 
 	var boss := spawn_rat_king("RouteC", true)
+	if audio != null:
+		audio.set_music_ducked(false)
+		audio.start_boss_music()
 	boss_intro_started.emit()
 	if cinematics != null:
 		cinematics.start_boss_intro(boss, BOSS_SPAWN_POS, BOSS_INTRO_MARCH_POS)
@@ -1221,6 +1244,7 @@ func _on_boss_intro_finished() -> void:
 		hud.set_boss_bar_visible(true)
 		if active_boss != null and is_instance_valid(active_boss):
 			hud.update_boss_health(active_boss.current_hp, active_boss.max_hp, active_boss.remaining_crowns)
+			hud.update_boss_target_mode(active_boss.is_targeting_player())
 		hud.update_objective(Loc.t(&"obj_defeat_boss"))
 		hud.show_wave_announcement(Loc.t(&"boss_name_upper"), Loc.t(&"boss_seven_crowns"), 2.6)
 	if player != null:
@@ -1229,6 +1253,9 @@ func _on_boss_intro_finished() -> void:
 	_acquire_gameplay_input_focus()
 	if active_boss != null and is_instance_valid(active_boss):
 		active_boss.start_battle_after_intro()
+	if audio != null:
+		audio.set_music_ducked(false)
+		audio.start_boss_music()
 	_sync_gift_and_buff_hud()
 	boss_battle_started.emit()
 
@@ -1240,6 +1267,8 @@ func _on_boss_intro_finished() -> void:
 func try_repair_targeted_wall() -> Dictionary:
 	if not is_gameplay_active() or castle_walls == null or player == null:
 		return {"ok": false, "reason": &"inactive"}
+	if player.is_stunned():
+		return {"ok": false, "reason": &"player_stunned"}
 	var target := castle_walls.select_repair_target(
 		player,
 		is_first_person_view,
@@ -1385,7 +1414,8 @@ func spawn_rat_king(route_name: String = "RouteC", start_in_cinematic_intro: boo
 		parlor.get_arena_bounds(),
 		Callable(self, "is_gameplay_active"),
 		Callable(self, "get_living_boss_reinforcement_count"),
-		start_in_cinematic_intro
+		start_in_cinematic_intro,
+		player
 	)
 	boss.health_changed.connect(func(cur: float, mx: float, crowns: int) -> void:
 		if hud != null:
@@ -1412,6 +1442,19 @@ func spawn_rat_king(route_name: String = "RouteC", start_in_cinematic_intro: boo
 		if hud != null:
 			hud.show_toast(Loc.t(&"toast_boss_stunned"), 2.6)
 	)
+	var boss_aggro_seen_siege := [false]
+	boss.aggro_changed.connect(func(new_mode: int, _tgt: Node) -> void:
+		var targeting_player := (new_mode == RatKingController.TargetMode.PLAYER)
+		if hud != null:
+			hud.update_boss_target_mode(targeting_player)
+		if not targeting_player:
+			boss_aggro_seen_siege[0] = true
+		elif boss_aggro_seen_siege[0]:
+			if audio != null:
+				audio.play_sfx(&"boss_roar", 1.12, 0.4)
+			if hud != null:
+				hud.show_toast(Loc.t(&"toast_boss_aggro_player"), 2.6)
+	)
 	boss.royal_command_requested.connect(_on_boss_royal_command)
 	boss.defeated.connect(_on_rat_king_defeated)
 
@@ -1420,6 +1463,7 @@ func spawn_rat_king(route_name: String = "RouteC", start_in_cinematic_intro: boo
 	if hud != null and not start_in_cinematic_intro:
 		hud.set_boss_bar_visible(true)
 		hud.update_boss_health(boss.current_hp, boss.max_hp, boss.remaining_crowns)
+		hud.update_boss_target_mode(boss.is_targeting_player())
 		hud.update_objective(Loc.t(&"obj_defeat_boss"))
 	boss_spawned.emit(boss)
 	return boss
@@ -1506,6 +1550,8 @@ func _on_rat_king_defeated(boss: Node3D) -> void:
 		gift_manager.on_terminal_or_menu_entered()
 	if buff_controller != null:
 		buff_controller.clear_all_buffs()
+	if snow_grid != null:
+		snow_grid.set_map_ice_active(false)
 	_clear_hostile_projectiles()
 
 	# Freeze/disable ordinary mice attacks immediately; Victory Cinematic will make them retreat
@@ -1522,6 +1568,7 @@ func _on_rat_king_defeated(boss: Node3D) -> void:
 		hud.set_hud_visible(false)
 		hud.update_wall_prompt({"visible": false})
 		hud.set_boss_bar_visible(false)
+		hud.update_player_stun(0.0, 3.0)
 		hud.set_pause_visible(false)
 		hud.hide_wave_status()
 		hud.hide_wave_announcement()
@@ -1553,6 +1600,7 @@ func _on_victory_cinematic_finished() -> void:
 	if hud != null:
 		hud.set_hud_visible(false)
 		hud.set_boss_bar_visible(false)
+		hud.update_player_stun(0.0, 3.0)
 		hud.set_pause_visible(false)
 		hud.set_victory_visible(true, total_defeated_enemies, get_runtime_statistics())
 	game_won.emit()
@@ -1571,6 +1619,8 @@ func _on_castle_destroyed() -> void:
 		gift_manager.on_terminal_or_menu_entered()
 	if buff_controller != null:
 		buff_controller.clear_all_buffs()
+	if snow_grid != null:
+		snow_grid.set_map_ice_active(false)
 	_clear_hostile_projectiles()
 
 	_set_state(GameState.DEFEAT)
@@ -1581,6 +1631,7 @@ func _on_castle_destroyed() -> void:
 	if hud != null:
 		hud.update_wall_prompt({"visible": false})
 		hud.set_boss_bar_visible(false)
+		hud.update_player_stun(0.0, 3.0)
 		hud.set_pause_visible(false)
 		hud.hide_wave_status()
 		hud.hide_wave_announcement()
@@ -1673,6 +1724,8 @@ func _set_state(next_state: GameState) -> void:
 # ==============================================================================
 
 func _on_player_buffs_changed() -> void:
+	if buff_controller != null and snow_grid != null:
+		snow_grid.set_map_ice_active(buff_controller.has_map_ice())
 	if hud == null or buff_controller == null:
 		return
 	var unlimited := buff_controller.has_unlimited_throwing_ammo()

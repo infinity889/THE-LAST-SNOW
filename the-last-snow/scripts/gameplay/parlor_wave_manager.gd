@@ -3,9 +3,9 @@ extends Node
 
 ## Authoritative 3-wave progression & spawn scheduler for NUTCRACKER: THE LAST SNOW.
 ## Manages exact configurable wave definitions for:
-## - Wave 1: "ПЕРВОЕ НАСТУПЛЕНИЕ" (12 Soldiers, max 5 alive)
-## - Wave 2: "ТАКТИЧЕСКОЕ НАСТУПЛЕНИЕ" (12 Soldiers + 4 Archers = 16, max 6 alive)
-## - Wave 3: "ПОСЛЕДНЯЯ ОБОРОНА" (18 Soldiers + 6 Archers = 24, max 8 alive)
+## - Wave 1: "ПЕРВОЕ НАСТУПЛЕНИЕ" (8 Soldiers, max 5 alive)
+## - Wave 2: "ТАКТИЧЕСКОЕ НАСТУПЛЕНИЕ" (8 Soldiers + 3 Archers = 11, max 6 alive)
+## - Wave 3: "ПОСЛЕДНЯЯ ОБОРОНА" (11 Soldiers + 4 Archers = 15, max 8 alive)
 ##
 ## Guarantees:
 ## - Only Mouse Soldier and Mouse Archer as ordinary wave enemies.
@@ -54,8 +54,8 @@ var remaining_to_spawn: int = 0
 var currently_alive_enemies: int = 0
 var defeated_enemies: int = 0
 var max_simultaneous_enemies: int = 5
-var target_duration: float = 60.0
-var preparation_duration: float = 20.0
+var target_duration: float = 30.0
+var preparation_duration: float = 6.0
 
 var _parlor: Node = null
 var _enemies_container: Node3D = null
@@ -121,7 +121,7 @@ func configure(
 static func build_default_wave_definitions() -> Array[Dictionary]:
 	return [
 		# ======================================================================
-		# WAVE 1 — THE FIRST ASSAULT (12 Soldiers, 0 Archers, max 5 alive)
+		# WAVE 1 — THE FIRST ASSAULT (8 Soldiers, 0 Archers, max 5 alive)
 		# ======================================================================
 		{
 			"wave_number": 1,
@@ -129,38 +129,32 @@ static func build_default_wave_definitions() -> Array[Dictionary]:
 			"wave_name": Loc.t(&"wave_1_name"),
 			"subtitle": Loc.t(&"wave_1_subtitle"),
 			"cleared_banner": Loc.t(&"wave_1_cleared"),
-			"soldier_count": 12,
+			"soldier_count": 8,
 			"archer_count": 0,
 			"available_entrances": ["A", "B", "C"],
 			"max_simultaneous": 5,
-			"target_duration": 60.0,
-			"preparation_duration": 20.0,
+			"target_duration": 30.0,
+			"preparation_duration": 6.0,
 			"groups": [
 				{
 					"start_time": 0.0,
-					"interval": 1.6,
+					"interval": 1.1,
 					"spawns": [
 						{"entrance": "A", "soldiers": 4, "archers": 0},
 					],
 				},
 				{
-					"start_time": 18.0,
-					"interval": 1.6,
+					"start_time": 8.0,
+					"interval": 1.1,
 					"spawns": [
-						{"entrance": "B", "soldiers": 4, "archers": 0},
-					],
-				},
-				{
-					"start_time": 36.0,
-					"interval": 1.6,
-					"spawns": [
-						{"entrance": "C", "soldiers": 4, "archers": 0},
+						{"entrance": "B", "soldiers": 2, "archers": 0},
+						{"entrance": "C", "soldiers": 2, "archers": 0},
 					],
 				},
 			],
 		},
 		# ======================================================================
-		# WAVE 2 — THE TACTICAL ASSAULT (12 Soldiers, 4 Archers = 16, max 6 alive)
+		# WAVE 2 — THE TACTICAL ASSAULT (8 Soldiers, 3 Archers = 11, max 6 alive)
 		# ======================================================================
 		{
 			"wave_number": 2,
@@ -168,50 +162,41 @@ static func build_default_wave_definitions() -> Array[Dictionary]:
 			"wave_name": Loc.t(&"wave_2_name"),
 			"subtitle": Loc.t(&"wave_2_subtitle"),
 			"cleared_banner": Loc.t(&"wave_2_cleared"),
-			"soldier_count": 12,
-			"archer_count": 4,
+			"soldier_count": 8,
+			"archer_count": 3,
 			"available_entrances": ["A", "B", "C"],
 			"max_simultaneous": 6,
-			"target_duration": 75.0,
-			"preparation_duration": 20.0,
+			"target_duration": 38.0,
+			"preparation_duration": 6.0,
 			"groups": [
 				{
 					"start_time": 0.0,
-					"interval": 1.4,
+					"interval": 1.05,
 					"spawns": [
-						{"entrance": "A", "soldiers": 3, "archers": 0},
-						{"entrance": "B", "soldiers": 0, "archers": 1},
+						{"entrance": "A", "soldiers": 2, "archers": 0},
+						{"entrance": "B", "soldiers": 1, "archers": 1},
+					],
+				},
+				{
+					"start_time": 7.5,
+					"interval": 1.05,
+					"spawns": [
+						{"entrance": "B", "soldiers": 2, "archers": 0},
+						{"entrance": "C", "soldiers": 1, "archers": 1},
 					],
 				},
 				{
 					"start_time": 15.0,
-					"interval": 1.4,
+					"interval": 1.05,
 					"spawns": [
-						{"entrance": "B", "soldiers": 3, "archers": 0},
-						{"entrance": "C", "soldiers": 0, "archers": 1},
-					],
-				},
-				{
-					"start_time": 30.0,
-					"interval": 1.4,
-					"spawns": [
-						{"entrance": "C", "soldiers": 3, "archers": 0},
+						{"entrance": "C", "soldiers": 2, "archers": 0},
 						{"entrance": "A", "soldiers": 0, "archers": 1},
-					],
-				},
-				{
-					"start_time": 45.0,
-					"interval": 1.4,
-					"spawns": [
-						{"entrance": "A", "soldiers": 2, "archers": 0},
-						{"entrance": "B", "soldiers": 1, "archers": 0},
-						{"entrance": "C", "soldiers": 0, "archers": 1},
 					],
 				},
 			],
 		},
 		# ======================================================================
-		# WAVE 3 — THE LAST DEFENSE (18 Soldiers, 6 Archers = 24, max 8 alive)
+		# WAVE 3 — THE LAST DEFENSE (11 Soldiers, 4 Archers = 15, max 8 alive)
 		# ======================================================================
 		{
 			"wave_number": 3,
@@ -219,47 +204,38 @@ static func build_default_wave_definitions() -> Array[Dictionary]:
 			"wave_name": Loc.t(&"wave_3_name"),
 			"subtitle": Loc.t(&"wave_3_subtitle"),
 			"cleared_banner": Loc.t(&"wave_3_cleared"),
-			"soldier_count": 18,
-			"archer_count": 6,
+			"soldier_count": 11,
+			"archer_count": 4,
 			"available_entrances": ["A", "B", "C"],
 			"max_simultaneous": 8,
-			"target_duration": 100.0,
-			"preparation_duration": 20.0,
+			"target_duration": 46.0,
+			"preparation_duration": 6.0,
 			"groups": [
 				{
 					"start_time": 0.0,
-					"interval": 1.35,
+					"interval": 1.0,
 					"spawns": [
 						{"entrance": "A", "soldiers": 2, "archers": 1},
 						{"entrance": "B", "soldiers": 1, "archers": 0},
-						{"entrance": "C", "soldiers": 1, "archers": 1},
-					],
-				},
-				{
-					"start_time": 24.0,
-					"interval": 1.35,
-					"spawns": [
-						{"entrance": "A", "soldiers": 2, "archers": 0},
-						{"entrance": "B", "soldiers": 2, "archers": 1},
 						{"entrance": "C", "soldiers": 1, "archers": 0},
 					],
 				},
 				{
-					"start_time": 48.0,
-					"interval": 1.35,
-					"spawns": [
-						{"entrance": "A", "soldiers": 1, "archers": 1},
-						{"entrance": "B", "soldiers": 2, "archers": 0},
-						{"entrance": "C", "soldiers": 2, "archers": 1},
-					],
-				},
-				{
-					"start_time": 72.0,
-					"interval": 1.35,
+					"start_time": 8.5,
+					"interval": 1.0,
 					"spawns": [
 						{"entrance": "A", "soldiers": 1, "archers": 0},
 						{"entrance": "B", "soldiers": 2, "archers": 1},
 						{"entrance": "C", "soldiers": 1, "archers": 0},
+					],
+				},
+				{
+					"start_time": 17.0,
+					"interval": 1.0,
+					"spawns": [
+						{"entrance": "A", "soldiers": 1, "archers": 1},
+						{"entrance": "B", "soldiers": 1, "archers": 0},
+						{"entrance": "C", "soldiers": 1, "archers": 1},
 					],
 				},
 			],
@@ -338,8 +314,8 @@ func reset_all() -> void:
 	currently_alive_enemies = 0
 	defeated_enemies = 0
 	max_simultaneous_enemies = 5
-	target_duration = 60.0
-	preparation_duration = 20.0
+	target_duration = 30.0
+	preparation_duration = 6.0
 	_pending_spawns.clear()
 	_pending_warnings.clear()
 	_registered_wave_enemies.clear()
@@ -370,8 +346,8 @@ func start_wave(wave_number: int) -> bool:
 	current_wave_name = get_localized_wave_name(wave_number)
 	current_wave_roman = get_localized_wave_roman(wave_number)
 	max_simultaneous_enemies = maxi(1, int(def.get("max_simultaneous", 5)))
-	target_duration = float(def.get("target_duration", 60.0))
-	preparation_duration = float(def.get("preparation_duration", 20.0))
+	target_duration = float(def.get("target_duration", 30.0))
+	preparation_duration = float(def.get("preparation_duration", 6.0))
 
 	wave_elapsed = 0.0
 	total_spawned_enemies = 0
@@ -462,6 +438,19 @@ func step_wave(delta: float) -> void:
 		return
 
 	wave_elapsed += delta
+
+	# 0. Fast-forward the next pending group if the arena is completely cleared,
+	# eliminating idle dead-air between groups while preserving entrance warnings.
+	if currently_alive_enemies == 0 and total_spawned_enemies > 0 and not _pending_spawns.is_empty():
+		var next_spawn_t := float(_pending_spawns[0]["time"])
+		var fast_forward_lead := 1.4
+		if next_spawn_t > wave_elapsed + fast_forward_lead:
+			var shift := next_spawn_t - (wave_elapsed + fast_forward_lead)
+			for item in _pending_spawns:
+				item["time"] = float(item["time"]) - shift
+			for w in _pending_warnings:
+				if not bool(w["fired"]):
+					w["time"] = maxf(wave_elapsed, float(w["time"]) - shift)
 
 	# 1. Trigger pre-spawn entrance warnings
 	for w in _pending_warnings:
