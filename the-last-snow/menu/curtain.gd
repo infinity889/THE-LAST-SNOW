@@ -1,13 +1,17 @@
 extends ColorRect
 
+const BODY_FONT := preload("res://fonts/Manrope.ttf")
+
 var emblem: Label
 var caption: Label
 var motion: Tween
 var is_intro := false
+var _font: FontVariation
 
 func _ready() -> void:
 	color = Color("#07101c")
 	mouse_filter = Control.MOUSE_FILTER_STOP
+	_font = Loc.make_font_variation(BODY_FONT, 540, false)
 	emblem = _line("❄", 68, Color("#eccc93"))
 	caption = _line("", 23, Color("#d7e8f1"))
 	var layout := VBoxContainer.new()
@@ -41,6 +45,7 @@ func dismiss_intro() -> void:
 	reveal()
 
 func cover(text: String) -> void:
+	mouse_filter = Control.MOUSE_FILTER_STOP
 	caption.text = text
 	caption.modulate.a = 1.0
 	emblem.modulate.a = 1.0
@@ -52,6 +57,7 @@ func cover(text: String) -> void:
 	await motion.finished
 
 func reveal() -> void:
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	motion = create_tween()
 	motion.tween_property(self, "modulate:a", 0.0, 0.57).set_trans(Tween.TRANS_SINE)
 	motion.tween_callback(hide)
@@ -71,6 +77,8 @@ func _line(value: String, font_size: int, tint: Color) -> Label:
 	var label := Label.new()
 	label.text = value
 	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	if _font != null:
+		label.add_theme_font_override("font", _font)
 	label.add_theme_font_size_override("font_size", font_size)
 	label.add_theme_color_override("font_color", tint)
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE

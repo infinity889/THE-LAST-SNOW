@@ -12,7 +12,7 @@ const GRADE := preload("res://menu/art_grade.gdshader")
 const BODY_FONT := preload("res://fonts/Manrope.ttf")
 const DISPLAY_FONT := preload("res://fonts/CormorantGaramond.ttf")
 const MIDNIGHT := preload("res://menu/midnight.wav")
-const MENU_MUSIC := preload("res://menu/main_menu_music.wav")
+const MENU_MUSIC := preload("res://menu/main_menu_music.mp3")
 const GOLD := Color("#eccc93")
 const ICE := Color("#bcd9e9")
 const PAPER := Color("#faf2e0")
@@ -71,12 +71,8 @@ func _ready() -> void:
 	if DisplayServer.get_name() != "headless":
 		Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
 	cast = cast.filter(func(entry: CastEntry) -> bool: return entry != null and entry.scene != null)
-	heading.base_font = DISPLAY_FONT
-	var weight := TextServerManager.get_primary_interface().name_to_tag("wght")
-	heading.variation_opentype = {weight: 570}
-	var body_font := FontVariation.new()
-	body_font.base_font = BODY_FONT
-	body_font.variation_opentype = {weight: 525}
+	heading = Loc.make_font_variation(DISPLAY_FONT, 570, true)
+	var body_font := Loc.make_font_variation(BODY_FONT, 525, false)
 	theme = Theme.new()
 	theme.default_font = body_font
 	theme.default_font_size = 20
@@ -85,6 +81,7 @@ func _ready() -> void:
 	var saved_locale := str(settings.get_value("menu", "language", "ru"))
 	if Copy.TEXT.has(saved_locale):
 		locale = saved_locale
+	Loc.set_locale(locale, false)
 	var previous_volume := 100.0 if bool(settings.get_value("menu", "sound", true)) else 0.0
 	for key in AUDIO_BUSES:
 		audio_levels[key] = clampf(float(settings.get_value("menu", key, previous_volume if key == "volume" else 100.0)), 0.0, 100.0)
@@ -284,7 +281,7 @@ func _build_atmosphere() -> void:
 	music_player = AudioStreamPlayer.new()
 	music_player.stream = MENU_MUSIC
 	music_player.bus = &"Music"
-	music_player.volume_db = -4.0
+	music_player.volume_db = -6.0
 	music_player.finished.connect(func() -> void:
 		if not launching and is_inside_tree():
 			music_player.play()
@@ -558,6 +555,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _change_language(index: int) -> void:
 	locale = ["kk", "ru", "en"][index]
+	Loc.set_locale(locale, false)
 	_localize()
 	_save_settings()
 	_tone()
