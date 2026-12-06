@@ -11,6 +11,7 @@ const ParlorSnowballControllerScript := preload("res://scripts/snow/parlor_snowb
 const VisualPolish := preload("res://scripts/visuals/visual_polish_helper.gd")
 const FPViewModelScript := preload("res://scripts/player/fp_viewmodel_controller.gd")
 const FPViewModelScene := preload("res://scenes/player/nutcracker_fp_viewmodel.tscn")
+const PlayerBuffControllerScript := preload("res://scripts/gifts/player_buff_controller.gd")
 
 signal moved_distance(distance: float)
 signal snowball_created(initial_amount: float)
@@ -18,6 +19,7 @@ signal snowball_updated(snow_amount: float, max_snow: float, speed_multiplier: f
 signal snowball_launched(projectile: Node3D, launched_snow: float)
 signal snowball_feedback(message_key: StringName)
 signal viewmodel_audio_cue(cue_name: StringName)
+signal repair_wall_requested()
 
 @export_group("Movement")
 @export var base_move_speed: float = 5.2
@@ -71,6 +73,9 @@ var _contact_shadow: MeshInstance3D = null
 var _hero_ring: MeshInstance3D = null
 var _hero_fill_light: OmniLight3D = null
 var _snowball: ParlorSnowballController = null
+var _buff_controller: PlayerBuffControllerScript = null
+var _winter_rush_particles: CPUParticles3D = null
+var _winter_rush_active: bool = false
 
 var _oneshot_active: bool = false
 var _frozen_toy_mode: bool = false
@@ -193,14 +198,60 @@ func get_available_animations() -> PackedStringArray:
 	return _anim_player.get_animation_list()
 
 
+func set_buff_controller(buff_controller: PlayerBuffControllerScript) -> void:
+	if _buff_controller != null and is_instance_valid(_buff_controller):
+		if _buff_controller.buffs_changed.is_connected(_on_buffs_changed):
+			_buff_controller.buffs_changed.disconnect(_on_buffs_changed)
+	_buff_controller = buff_controller
+	if _buff_controller != null and is_instance_valid(_buff_controller):
+		if not _buff_controller.buffs_changed.is_connected(_on_buffs_changed):
+			_buff_controller.buffs_changed.connect(_on_buffs_changed)
+	_on_buffs_changed()
+
+
+func get_buff_controller() -> PlayerBuffControllerScript:
+	return _buff_controller
+
+
+func _on_buffs_changed() -> void:
+	var has_rush := _buff_controller != null and is_instance_valid(_buff_controller) and _buff_controller.has_buff(PlayerBuffControllerScript.BuffType.WINTER_RUSH)
+	var has_blizzard := _buff_controller != null and is_instance_valid(_buff_controller) and _buff_controller.has_unlimited_throwing_ammo()
+	_winter_rush_active = has_rush
+
+	if _snowball != null:
+		_snowball.set_unlimited_throwing_ammo(has_blizzard)
+	if _fp_viewmodel != null:
+		_fp_viewmodel.set_unlimited_ammo(has_blizzard, get_snowball_count())
+	if not has_throwable_snowball():
+		is_aiming = false
+		set_aim_indicator_visible(false)
+
+	if _hero_ring != null and _hero_ring.mesh != null:
+		var rmat := _hero_ring.mesh.surface_get_material(0) as StandardMaterial3D
+		if rmat != null:
+			rmat.albedo_color = Color("#83C9FF") if has_rush else Color(0.95, 0.80, 0.44, 0.34)
+			if has_rush:
+				rmat.albedo_color.a = 0.56
+	if _winter_rush_particles != null:
+		_winter_rush_particles.emitting = has_rush and controls_enabled and not _frozen_toy_mode and not _awakening_active
+
+
 func get_current_speed_multiplier() -> float:
-	if _snowball == null:
-		return 1.0
-	return _snowball.get_speed_multiplier()
+	var snow_mult := _snowball.get_speed_multiplier() if _snowball != null else 1.0
+	var buff_mult := (
+		_buff_controller.get_movement_speed_multiplier()
+		if (_buff_controller != null and is_instance_valid(_buff_controller))
+		else 1.0
+	)
+	return snow_mult * buff_mult
 
 
 func get_current_move_speed() -> float:
 	return base_move_speed * get_current_speed_multiplier()
+
+
+func has_throwable_snowball() -> bool:
+	return _snowball != null and _snowball.can_throw_any()
 
 
 func get_held_snow_amount() -> float:
@@ -239,6 +290,8 @@ func set_controls_enabled(enabled: bool) -> void:
 		is_aiming = false
 		velocity = Vector3.ZERO
 		set_aim_indicator_visible(false)
+	if _winter_rush_particles != null:
+		_winter_rush_particles.emitting = _winter_rush_active and controls_enabled and not _frozen_toy_mode and not _awakening_active
 	_sync_fp_hands_visibility()
 
 
@@ -309,6 +362,9 @@ func reset_for_gameplay(spawn_pos: Vector3, face_dir: Vector3 = Vector3(0.0, 0.0
 	_hit_flash_timer = 0.0
 	_scoop_hold_timer = 0.0
 	_clear_skeleton_overrides()
+	_winter_rush_active = false
+	if _winter_rush_particles != null:
+		_winter_rush_particles.emitting = false
 	if _snowball != null:
 		_snowball.reset()
 	if _fp_viewmodel != null:
@@ -385,7 +441,7 @@ func _physics_process(delta: float) -> void:
 		_scoop_hold_timer = 0.0
 
 	# 3. Aiming (RMB hold) & direction
-	var holding := is_holding_snowball()
+	var holding := has_throwable_snowball()
 	is_aiming = holding and Input.is_mouse_button_pressed(MOUSE_BUTTON_RIGHT)
 
 	if is_first_person:
@@ -440,14 +496,35 @@ func _unhandled_input(event: InputEvent) -> void:
 		_scoop_hold_timer = 0.0
 		try_toggle_snowball(false)
 		get_viewport().set_input_as_handled()
+	elif (
+		(InputMap.has_action(&"repair_wall") and event.is_action_pressed(&"repair_wall"))
+		or (event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo and ((event as InputEventKey).physical_keycode == KEY_R or (event as InputEventKey).keycode == KEY_R))
+	):
+		repair_wall_requested.emit()
+		get_viewport().set_input_as_handled()
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
-		if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
-			if is_first_person and DisplayServer.get_name() != "headless" and Input.mouse_mode != Input.MOUSE_MODE_CAPTURED:
-				Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-				get_viewport().set_input_as_handled()
-				return
-			if is_holding_snowball():
+		if mb.pressed and (mb.button_index == MOUSE_BUTTON_LEFT or mb.button_index == MOUSE_BUTTON_RIGHT):
+			if is_first_person and DisplayServer.get_name() != "headless":
+				var ds_desynced := (
+					Input.mouse_mode == Input.MOUSE_MODE_CAPTURED
+					and DisplayServer.mouse_get_mode() != DisplayServer.MOUSE_MODE_CAPTURED
+				)
+				var needs_capture := Input.mouse_mode != Input.MOUSE_MODE_CAPTURED or ds_desynced
+				if needs_capture:
+					var vp := get_viewport()
+					if vp != null:
+						vp.gui_release_focus()
+					var win := get_window()
+					if win != null:
+						win.grab_focus()
+					if ds_desynced:
+						Input.mouse_mode = Input.MOUSE_MODE_VISIBLE
+					Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
+					if mb.button_index == MOUSE_BUTTON_LEFT:
+						get_viewport().set_input_as_handled()
+						return
+			if mb.button_index == MOUSE_BUTTON_LEFT and has_throwable_snowball():
 				try_launch_snowball()
 				get_viewport().set_input_as_handled()
 
@@ -492,12 +569,37 @@ func try_launch_snowball(direction_override: Vector3 = Vector3.ZERO) -> Snowball
 		if _fp_viewmodel != null:
 			_fp_viewmodel.trigger_throw(get_snowball_count())
 		_sync_fp_hands_visibility()
-		if not is_holding_snowball():
+		if not has_throwable_snowball():
 			is_aiming = false
 			set_aim_indicator_visible(false)
 		if _anim_player != null and _anim_player.has_animation(&"throw_snow"):
 			_play_anim(&"throw_snow", 0.06, true)
 	return proj
+
+
+## Plays the wall repair / restoration gesture in both First-Person and Isometric modes.
+## Strictly visual: snowball inventory is already updated atomically by CastleWallManager.
+func play_repair_animation(wall_point: Vector3 = Vector3.INF) -> void:
+	if wall_point.is_finite() and not is_first_person:
+		var cur_pos := global_position if is_inside_tree() else position
+		var to_w := Vector3(wall_point.x - cur_pos.x, 0.0, wall_point.z - cur_pos.z)
+		if to_w.length_squared() > 0.001:
+			facing_direction = to_w.normalized()
+			if _visual_root != null:
+				_visual_root.rotation.y = atan2(-facing_direction.x, -facing_direction.z)
+
+	if _fp_viewmodel != null:
+		_fp_viewmodel.trigger_repair(get_snowball_count())
+	_sync_fp_hands_visibility()
+
+	if not is_first_person:
+		if _anim_player != null:
+			if _anim_player.has_animation(&"gather_snow"):
+				_play_anim(&"gather_snow", 0.06, true)
+			elif _anim_player.has_animation(&"throw_snow"):
+				_play_anim(&"throw_snow", 0.06, true)
+		if _snow_grid != null and is_instance_valid(_snow_grid) and _snow_grid.has_method("spawn_snow_burst") and wall_point.is_finite():
+			_snow_grid.call("spawn_snow_burst", Vector3(wall_point.x, 0.65, wall_point.z), 0.72)
 
 
 func _compute_throw_spawn_position() -> Vector3:
@@ -636,7 +738,7 @@ func _update_animation_state() -> void:
 	if _anim_player == null or _oneshot_active:
 		return
 	var horiz_speed := Vector2(velocity.x, velocity.z).length()
-	var holding := is_holding_snowball()
+	var holding := has_throwable_snowball()
 
 	if holding:
 		# Use hold_snow as Snow_Push animation; modulate speed when rolling
@@ -707,6 +809,41 @@ func _build_grounding_visuals() -> void:
 		_hero_ring = VisualPolish.create_hero_underfoot_ring(0.72, 0.34, Color(0.95, 0.80, 0.44, 1.0))
 		_hero_ring.visible = false
 		add_child(_hero_ring)
+	if _winter_rush_particles == null:
+		var flake := SphereMesh.new()
+		flake.radius = 0.028
+		flake.height = 0.056
+		flake.radial_segments = 6
+		flake.rings = 3
+		var fmat := StandardMaterial3D.new()
+		fmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		fmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		fmat.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+		fmat.albedo_color = Color(0.514, 0.788, 1.0, 0.78)
+		flake.material = fmat
+
+		_winter_rush_particles = CPUParticles3D.new()
+		_winter_rush_particles.name = "WinterRushFootParticles"
+		_winter_rush_particles.local_coords = false
+		_winter_rush_particles.emitting = false
+		_winter_rush_particles.amount = 14
+		_winter_rush_particles.lifetime = 0.55
+		_winter_rush_particles.mesh = flake
+		_winter_rush_particles.emission_shape = CPUParticles3D.EMISSION_SHAPE_RING
+		_winter_rush_particles.emission_ring_axis = Vector3.UP
+		_winter_rush_particles.emission_ring_radius = 0.42
+		_winter_rush_particles.emission_ring_inner_radius = 0.14
+		_winter_rush_particles.emission_ring_height = 0.14
+		_winter_rush_particles.direction = Vector3(0.0, 0.45, 0.0)
+		_winter_rush_particles.spread = 65.0
+		_winter_rush_particles.gravity = Vector3(0.0, 0.35, 0.0)
+		_winter_rush_particles.initial_velocity_min = 0.28
+		_winter_rush_particles.initial_velocity_max = 0.72
+		_winter_rush_particles.scale_amount_min = 0.5
+		_winter_rush_particles.scale_amount_max = 1.15
+		_winter_rush_particles.position = Vector3(0.0, 0.16, 0.0)
+		_winter_rush_particles.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(_winter_rush_particles)
 
 
 func _update_grounding_visuals() -> void:
@@ -724,6 +861,11 @@ func _update_grounding_visuals() -> void:
 		_hero_fill_light.visible = gameplay_vis
 	if _contact_shadow != null:
 		_contact_shadow.visible = not is_first_person
+	if _winter_rush_particles != null:
+		var rush_vis := _winter_rush_active and controls_enabled and not _frozen_toy_mode and not _awakening_active
+		var moving := Vector2(velocity.x, velocity.z).length() > 0.35
+		_winter_rush_particles.emitting = rush_vis and (moving or not is_first_person)
+		_winter_rush_particles.position.y = surf_y + 0.12
 
 
 func _step_awakening(delta: float) -> void:

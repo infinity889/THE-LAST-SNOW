@@ -24,6 +24,7 @@ enum ViewModelState {
 	FORM_SNOWBALL,
 	AIM,
 	THROW,
+	REPAIR,
 	RECOVER,
 }
 
@@ -54,8 +55,10 @@ signal audio_cue(cue_name: StringName)
 const PICKUP_DURATION := 0.17
 const FORM_DURATION := 0.22
 const THROW_DURATION := 0.28
+const REPAIR_DURATION := 0.45
 const RECOVER_DURATION := 0.18
 const THROW_RELEASE_FRAC := 0.12  # ~34ms visual release window right as projectile exits hand
+const REPAIR_ATTACH_FRAC := 0.48  # snowball visibly presses onto damaged wall halfway through gesture
 
 const HELD_SNOWBALL_RADIUS := 0.038
 
@@ -97,7 +100,10 @@ var _throw_particles: CPUParticles3D = null
 
 var _enabled: bool = false
 var _snowball_count: int = 0
+var _unlimited_ammo: bool = false
 var _is_aiming: bool = false
+var _normal_snowball_mat: Material = null
+var _magical_snowball_mat: StandardMaterial3D = null
 var _aim_blend: float = 0.0
 var _idle_time: float = 0.0
 var _bob_phase: float = 0.0
@@ -115,6 +121,7 @@ var _pickup_was_empty: bool = false
 var _form_cue_played: bool = false
 var _recover_cue_played: bool = false
 var _throw_particle_fired: bool = false
+var _repair_particle_fired: bool = false
 
 # Smooth current arm transforms (interpolated frame-rate-independently)
 var _cur_r_pos: Vector3 = RIGHT_EMPTY_POS
@@ -192,6 +199,16 @@ func _ensure_built() -> void:
 	_snowball_visual.layers = FPArmBuilder.VIEWMODEL_VISUAL_LAYER
 	_snowball_visual.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_snowball_hold_point.add_child(_snowball_visual)
+	if snow_mesh.get_surface_count() > 0:
+		_normal_snowball_mat = snow_mesh.surface_get_material(0)
+	_magical_snowball_mat = VisualPolish.create_natural_snowball_material()
+	_magical_snowball_mat.albedo_color = Color(0.98, 0.94, 0.96, 1.0)
+	_magical_snowball_mat.emission_enabled = true
+	_magical_snowball_mat.emission = Color("#FF8176")
+	_magical_snowball_mat.emission_energy_multiplier = 0.24
+	_magical_snowball_mat.rim_enabled = true
+	_magical_snowball_mat.rim = 0.38
+	_magical_snowball_mat.rim_tint = 0.65
 
 	# Lightweight snow particle puffs (pickup/form + throw release)
 	_build_snow_particles()
@@ -279,7 +296,7 @@ func _register_lightweight_animations() -> void:
 	if _anim_player == null:
 		return
 	var lib := AnimationLibrary.new()
-	for anim_name in ["empty_idle", "hold_idle", "walk", "pickup", "form_snowball", "aim", "throw", "recover"]:
+	for anim_name in ["empty_idle", "hold_idle", "walk", "pickup", "form_snowball", "aim", "throw", "repair", "recover"]:
 		var anim := Animation.new()
 		anim.length = 0.4
 		anim.loop_mode = Animation.LOOP_LINEAR if anim_name in ["empty_idle", "hold_idle", "walk", "aim"] else Animation.LOOP_NONE
@@ -321,6 +338,35 @@ func get_release_world_position() -> Vector3:
 	return global_position if is_inside_tree() else position
 
 
+func _has_effective_snowball() -> bool:
+	return _snowball_count > 0 or _unlimited_ammo
+
+
+func set_unlimited_ammo(enabled: bool, real_snowball_count: int) -> void:
+	_ensure_built()
+	_unlimited_ammo = enabled
+	_snowball_count = maxi(0, real_snowball_count)
+	if _snowball_visual != null:
+		_snowball_visual.material_override = _magical_snowball_mat if _unlimited_ammo else null
+	if not _enabled:
+		if _snowball_visual != null:
+			_snowball_visual.visible = false
+		return
+	# Never cancel an in-progress THROW / REPAIR / PICKUP / FORM_SNOWBALL / RECOVER animation!
+	if _has_effective_snowball():
+		if current_state == ViewModelState.EMPTY_IDLE:
+			_set_state(ViewModelState.HOLD_IDLE)
+	else:
+		_is_aiming = false
+		if current_state in [ViewModelState.HOLD_IDLE, ViewModelState.AIM]:
+			_set_state(ViewModelState.EMPTY_IDLE)
+	_sync_snowball_visual(false)
+
+
+func has_unlimited_ammo() -> bool:
+	return _unlimited_ammo
+
+
 func set_active(enabled: bool, snowball_count: int) -> void:
 	_ensure_built()
 	var was_enabled := _enabled
@@ -346,12 +392,12 @@ func set_active(enabled: bool, snowball_count: int) -> void:
 		return
 
 	if not was_enabled:
-		# Snap cleanly to match current authoritative inventory on camera mode switch
+		# Snap cleanly to match current authoritative inventory (or Endless Blizzard virtual snowball) on camera mode switch
 		_action_timer = 0.0
 		_retract_blend = 0.0
 		position = Vector3.ZERO
 		rotation = Vector3.ZERO
-		if _snowball_count > 0:
+		if _has_effective_snowball():
 			_cur_r_pos = RIGHT_HOLD_POS
 			_cur_r_rot = RIGHT_HOLD_ROT
 			_set_state(ViewModelState.HOLD_IDLE)
@@ -373,7 +419,7 @@ func sync_inventory(snowball_count: int) -> void:
 		if _snowball_visual != null:
 			_snowball_visual.visible = false
 		return
-	if _snowball_count <= 0:
+	if not _has_effective_snowball():
 		_is_aiming = false
 		if current_state in [ViewModelState.HOLD_IDLE, ViewModelState.AIM]:
 			_set_state(ViewModelState.EMPTY_IDLE)
@@ -385,6 +431,9 @@ func sync_inventory(snowball_count: int) -> void:
 
 func reset_viewmodel(snowball_count: int = 0) -> void:
 	_snowball_count = maxi(0, snowball_count)
+	_unlimited_ammo = false
+	if _snowball_visual != null:
+		_snowball_visual.material_override = null
 	_is_aiming = false
 	_aim_blend = 0.0
 	_action_timer = 0.0
@@ -398,7 +447,7 @@ func reset_viewmodel(snowball_count: int = 0) -> void:
 	position = Vector3.ZERO
 	rotation = Vector3.ZERO
 	if _enabled:
-		_set_state(ViewModelState.HOLD_IDLE if _snowball_count > 0 else ViewModelState.EMPTY_IDLE)
+		_set_state(ViewModelState.HOLD_IDLE if _has_effective_snowball() else ViewModelState.EMPTY_IDLE)
 	else:
 		_set_state(ViewModelState.DISABLED)
 	_sync_snowball_visual(false)
@@ -440,6 +489,19 @@ func trigger_throw(remaining_count: int) -> void:
 	_sync_snowball_visual(true)
 
 
+## Plays the first-person wall repair packing animation (~0.45s).
+## Strictly visual: inventory consumption is already performed atomically by gameplay logic.
+func trigger_repair(remaining_count: int) -> void:
+	_snowball_count = maxi(0, remaining_count)
+	if not _enabled:
+		return
+	_action_timer = 0.0
+	_recover_cue_played = false
+	_repair_particle_fired = false
+	_set_state(ViewModelState.REPAIR)
+	_sync_snowball_visual(true)
+
+
 func step_viewmodel(
 	delta: float,
 	horiz_speed: float,
@@ -451,7 +513,7 @@ func step_viewmodel(
 ) -> void:
 	_ensure_built()
 	_snowball_count = maxi(0, snowball_count)
-	_is_aiming = aiming and _snowball_count > 0 and _enabled
+	_is_aiming = aiming and _has_effective_snowball() and _enabled
 
 	if not _enabled or not visible:
 		return
@@ -503,6 +565,7 @@ func _sync_anim_player_clip(st: ViewModelState) -> void:
 		ViewModelState.FORM_SNOWBALL: clip = "form_snowball"
 		ViewModelState.AIM: clip = "aim"
 		ViewModelState.THROW: clip = "throw"
+		ViewModelState.REPAIR: clip = "repair"
 		ViewModelState.RECOVER: clip = "recover"
 	if not clip.is_empty() and _anim_player.has_animation(clip):
 		if _anim_player.current_animation != clip:
@@ -537,9 +600,19 @@ func _step_state_machine(dt: float, horiz_speed: float, max_move_speed: float) -
 			if _action_timer >= THROW_DURATION:
 				_action_timer = 0.0
 				_set_state(ViewModelState.RECOVER)
+		ViewModelState.REPAIR:
+			_action_timer += dt
+			var rfrac := _action_timer / REPAIR_DURATION
+			if rfrac >= REPAIR_ATTACH_FRAC and not _repair_particle_fired:
+				_repair_particle_fired = true
+				_fire_pickup_particles(Vector3(0.06, -0.15, -0.46))
+				audio_cue.emit(&"snow_pack")
+			if _action_timer >= REPAIR_DURATION:
+				_action_timer = 0.0
+				_set_state(ViewModelState.RECOVER)
 		ViewModelState.RECOVER:
 			_action_timer += dt
-			if _snowball_count > 0 and _action_timer >= RECOVER_DURATION * 0.42 and not _recover_cue_played:
+			if _has_effective_snowball() and _action_timer >= RECOVER_DURATION * 0.42 and not _recover_cue_played:
 				_recover_cue_played = true
 				audio_cue.emit(&"wood_joint_click")
 			if _action_timer >= RECOVER_DURATION:
@@ -550,14 +623,14 @@ func _step_state_machine(dt: float, horiz_speed: float, max_move_speed: float) -
 
 
 func _transition_to_locomotion_state(horiz_speed: float, max_move_speed: float) -> void:
-	if _is_aiming and _snowball_count > 0:
+	if _is_aiming and _has_effective_snowball():
 		_set_state(ViewModelState.AIM)
 		return
 	if horiz_speed > maxf(0.25, max_move_speed * 0.72):
 		_set_state(ViewModelState.RUN)
 	elif horiz_speed > 0.25:
 		_set_state(ViewModelState.WALK)
-	elif _snowball_count > 0:
+	elif _has_effective_snowball():
 		_set_state(ViewModelState.HOLD_IDLE)
 	else:
 		_set_state(ViewModelState.EMPTY_IDLE)
@@ -581,7 +654,7 @@ func _step_sway(dt: float) -> void:
 func _step_bobbing(dt: float, horiz_speed: float, max_move_speed: float) -> void:
 	var speed_frac := clampf(horiz_speed / maxf(1.0, max_move_speed), 0.0, 1.0)
 	var target_strength := speed_frac * lerpf(1.0, bob_aim_scale, _aim_blend)
-	if current_state in [ViewModelState.PICKUP, ViewModelState.FORM_SNOWBALL, ViewModelState.THROW]:
+	if current_state in [ViewModelState.PICKUP, ViewModelState.FORM_SNOWBALL, ViewModelState.THROW, ViewModelState.REPAIR]:
 		target_strength *= 0.35
 	_bob_strength = lerpf(_bob_strength, target_strength, 1.0 - exp(-dt * 10.0))
 
@@ -653,8 +726,8 @@ func _step_arms_and_fingers(dt: float) -> void:
 	if _anim_pivot != null:
 		_anim_pivot.position = Vector3(idle_x, idle_y, 0.0)
 
-	# Default baseline targets based on whether right hand holds a snowball + aim blend
-	var has_ball := _snowball_count > 0
+	# Default baseline targets based on whether right hand holds a snowball (real or Endless Blizzard virtual) + aim blend
+	var has_ball := _has_effective_snowball()
 	var base_r_pos := RIGHT_HOLD_POS.lerp(RIGHT_AIM_POS, _aim_blend) if has_ball else RIGHT_EMPTY_POS
 	var base_r_rot := RIGHT_HOLD_ROT.lerp(RIGHT_AIM_ROT, _aim_blend) if has_ball else RIGHT_EMPTY_ROT
 	var base_l_pos := LEFT_RELAX_POS.lerp(LEFT_AIM_POS, _aim_blend)
@@ -772,10 +845,40 @@ func _step_arms_and_fingers(dt: float) -> void:
 				tgt_l_pos = (base_l_pos + Vector3(-0.018, -0.016, 0.018)).lerp(base_l_pos, u)
 				tgt_l_rot = (base_l_rot + Vector3(-6.0, -6.0, -4.0)).lerp(base_l_rot, u)
 
+		ViewModelState.REPAIR:
+			var rp := clampf(_action_timer / REPAIR_DURATION, 0.0, 1.0)
+			pose_speed = 28.0
+			if rp < 0.48:
+				# Bring held snowball smoothly forward toward damaged snow wall
+				var u := _ease_in_out_cubic(rp / 0.48)
+				tgt_r_pos = base_r_pos.lerp(Vector3(0.068, -0.145, -0.462), u)
+				tgt_r_rot = base_r_rot.lerp(Vector3(-8.0, 22.0, 32.0), u)
+				tgt_r_wrist = Vector3(lerpf(0.0, -14.0, u), 0.0, 0.0)
+				tgt_l_pos = base_l_pos.lerp(Vector3(-0.095, -0.175, -0.425), u)
+				tgt_l_rot = base_l_rot.lerp(Vector3(-4.0, -32.0, -42.0), u)
+			elif rp < 0.72:
+				# Press & pack snow firmly into the damaged cracks
+				var u := _ease_out_cubic((rp - 0.48) / 0.24)
+				var press := sin(u * PI) * 0.024
+				tgt_r_pos = Vector3(0.068, -0.145, -0.462 - press)
+				tgt_r_rot = Vector3(-8.0, 22.0, 32.0).lerp(Vector3(-18.0, 14.0, 18.0), u)
+				tgt_r_wrist = Vector3(lerpf(-14.0, -22.0, u), 0.0, 0.0)
+				tgt_r_prox = PackedFloat32Array([22.0, 20.0, 22.0, 26.0])
+				tgt_r_dist = PackedFloat32Array([18.0, 18.0, 20.0, 22.0])
+				tgt_l_pos = Vector3(-0.095, -0.175, -0.425 - press * 0.8)
+				tgt_l_rot = Vector3(-4.0, -32.0, -42.0)
+			else:
+				# Smoothly pull hands back ready for next snowball or idle
+				var u := _ease_in_out_cubic((rp - 0.72) / 0.28)
+				tgt_r_pos = Vector3(0.068, -0.145, -0.462).lerp(Vector3(0.160, -0.215, -0.355), u)
+				tgt_r_rot = Vector3(-18.0, 14.0, 18.0).lerp(Vector3(0.0, 20.0, 36.0), u)
+				tgt_l_pos = Vector3(-0.095, -0.175, -0.425).lerp(base_l_pos, u)
+				tgt_l_rot = Vector3(-4.0, -32.0, -42.0).lerp(base_l_rot, u)
+
 		ViewModelState.RECOVER:
 			var u := clampf(_action_timer / RECOVER_DURATION, 0.0, 1.0)
 			pose_speed = 24.0
-			if _snowball_count > 0:
+			if _has_effective_snowball():
 				# Right hand briefly dips down to ready the next snowball from reserve, then returns cleanly
 				if u < 0.45:
 					var u1 := _ease_in_out_cubic(u / 0.45)
@@ -875,9 +978,21 @@ func _sync_snowball_visual(_in_motion: bool) -> void:
 			var frac := _action_timer / THROW_DURATION
 			_snowball_visual.visible = (frac < THROW_RELEASE_FRAC)
 			_snowball_visual.scale = Vector3.ONE
+		ViewModelState.REPAIR:
+			# Held snowball stays visible while reaching the wall, then attaches/shrinks into wall
+			var rfrac := _action_timer / REPAIR_DURATION
+			if rfrac < REPAIR_ATTACH_FRAC:
+				_snowball_visual.visible = true
+				_snowball_visual.scale = Vector3.ONE
+			elif rfrac < REPAIR_ATTACH_FRAC + 0.14:
+				_snowball_visual.visible = true
+				var shrink := clampf(1.0 - (rfrac - REPAIR_ATTACH_FRAC) / 0.14, 0.0, 1.0)
+				_snowball_visual.scale = Vector3.ONE * lerpf(0.25, 1.0, shrink)
+			else:
+				_snowball_visual.visible = false
 		ViewModelState.RECOVER:
-			# Next snowball appears only if reserve snowballs remain AND after hand dips down
-			if _snowball_count > 0:
+			# Next snowball appears if reserve snowballs remain OR Endless Blizzard virtual ammo is active
+			if _has_effective_snowball():
 				var u := clampf(_action_timer / RECOVER_DURATION, 0.0, 1.0)
 				if u >= 0.42:
 					_snowball_visual.visible = true
@@ -888,15 +1003,15 @@ func _sync_snowball_visual(_in_motion: bool) -> void:
 			else:
 				_snowball_visual.visible = false
 		ViewModelState.PICKUP:
-			if _pickup_was_empty:
+			if _pickup_was_empty and not _unlimited_ammo:
 				_snowball_visual.visible = false
 			else:
-				_snowball_visual.visible = (_snowball_count > 0)
+				_snowball_visual.visible = _has_effective_snowball()
 				_snowball_visual.scale = Vector3.ONE
 		ViewModelState.FORM_SNOWBALL:
-			if _snowball_count > 0:
+			if _has_effective_snowball():
 				_snowball_visual.visible = true
-				if _pickup_was_empty:
+				if _pickup_was_empty and not _unlimited_ammo:
 					var u := _ease_out_cubic(clampf(_action_timer / (FORM_DURATION * 0.65), 0.0, 1.0))
 					_snowball_visual.scale = Vector3.ONE * lerpf(0.35, 1.0, u)
 				else:
@@ -904,8 +1019,8 @@ func _sync_snowball_visual(_in_motion: bool) -> void:
 			else:
 				_snowball_visual.visible = false
 		_:
-			# Normal holding: EXACTLY ONE visible snowball when inventory >= 1, ZERO when 0
-			_snowball_visual.visible = (_snowball_count > 0)
+			# Normal holding: EXACTLY ONE visible snowball when inventory >= 1 or Endless Blizzard active, ZERO otherwise
+			_snowball_visual.visible = _has_effective_snowball()
 			_snowball_visual.scale = Vector3.ONE
 
 
