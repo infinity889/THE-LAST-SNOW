@@ -171,7 +171,18 @@ var _boss_label: Label = null
 var _boss_crowns_label: Label = null
 var _boss_crown_icons: Array[Label] = []
 var _boss_bar: ProgressBar = null
+var _boss_target_label: Label = null
+var _boss_targeting_player: bool = true
 var _target_boss_val: float = 300.0
+
+var _player_stun_root: Control = null
+var _player_stun_vignette: ColorRect = null
+var _player_stun_panel: PanelContainer = null
+var _player_stun_title_label: Label = null
+var _player_stun_sub_label: Label = null
+var _player_stun_bar: ProgressBar = null
+var _last_player_stun_rem: float = 0.0
+var _last_player_stun_total: float = 3.0
 
 var _current_objective_text: String = ""
 var _toast_timer: float = 0.0
@@ -214,6 +225,12 @@ func apply_localization() -> void:
 		_globe_label.text = Loc.t(&"hud_globe_title")
 	if _boss_label != null:
 		_boss_label.text = Loc.t(&"boss_name_upper")
+	if _boss_target_label != null:
+		update_boss_target_mode(_boss_targeting_player)
+	if _player_stun_title_label != null:
+		_player_stun_title_label.text = "✦  %s  ✦" % Loc.t(&"hud_player_stunned_title")
+	if _player_stun_root != null and _player_stun_root.visible:
+		update_player_stun(_last_player_stun_rem, _last_player_stun_total)
 	if _snowball_label != null:
 		_snowball_label.text = Loc.t(&"hud_snowballs_title")
 	if _tutorial_skip_label != null:
@@ -340,6 +357,7 @@ func set_hud_visible(vis: bool) -> void:
 		hide_wave_announcement()
 		hide_gift_tracker()
 		hide_scout_tracker()
+		update_player_stun(0.0, 3.0)
 	_sync_crosshair_visibility()
 
 
@@ -557,6 +575,44 @@ func hide_wave_announcement() -> void:
 func set_boss_bar_visible(vis: bool) -> void:
 	if _boss_panel != null:
 		_boss_panel.visible = vis
+
+
+func update_boss_target_mode(targeting_player: bool) -> void:
+	_boss_targeting_player = targeting_player
+	if _boss_target_label == null:
+		return
+	if targeting_player:
+		_boss_target_label.text = Loc.t(&"hud_boss_target_player")
+		_boss_target_label.add_theme_color_override("font_color", Color("#FF9B71"))
+	else:
+		_boss_target_label.text = Loc.t(&"hud_boss_target_siege")
+		_boss_target_label.add_theme_color_override("font_color", COL_ICE)
+
+
+func update_player_stun(time_remaining: float, total_duration: float = 3.0) -> void:
+	_last_player_stun_rem = maxf(0.0, time_remaining)
+	_last_player_stun_total = maxf(0.1, total_duration)
+	if _player_stun_root == null:
+		return
+	var active := _last_player_stun_rem > 0.001
+	_player_stun_root.visible = active
+	if not active:
+		return
+	var ratio := clampf(_last_player_stun_rem / _last_player_stun_total, 0.0, 1.0)
+	if _player_stun_title_label != null:
+		_player_stun_title_label.text = "✦  %s  ✦" % Loc.t(&"hud_player_stunned_title")
+	if _player_stun_sub_label != null:
+		_player_stun_sub_label.text = Loc.t(&"hud_player_stunned_sub", [_last_player_stun_rem])
+	if _player_stun_bar != null:
+		_player_stun_bar.max_value = _last_player_stun_total
+		_player_stun_bar.value = _last_player_stun_rem
+	if _player_stun_vignette != null:
+		var pulse := 0.5 + 0.5 * sin(_ui_time * 9.0)
+		_player_stun_vignette.color = Color(0.95, 0.72, 0.24, lerpf(0.08, 0.20, ratio) + pulse * 0.03)
+
+
+func is_player_stun_visible() -> bool:
+	return _player_stun_root != null and _player_stun_root.visible
 
 
 func update_boss_health(current_hp: float, max_hp: float, crowns_left: int) -> void:
@@ -1689,6 +1745,14 @@ func _build_ui() -> void:
 	_boss_bar.add_theme_stylebox_override("fill", _make_bar_fill_style(Color("#9D2A3F")))
 	boss_box.add_child(_boss_bar)
 
+	_boss_target_label = Label.new()
+	_boss_target_label.name = "BossTargetLabel"
+	_boss_target_label.text = Loc.t(&"hud_boss_target_player")
+	_boss_target_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_boss_target_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_style_label(_boss_target_label, _font_ui_bold, 13, Color("#FF9B71"))
+	boss_box.add_child(_boss_target_label)
+
 	var center_spacer := CenterContainer.new()
 	center_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	center_spacer.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
@@ -2042,6 +2106,65 @@ func _build_ui() -> void:
 		fg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_crosshair_root.add_child(fg)
 		_crosshair_parts.append(fg)
+
+	# =========================================================================
+	# PLAYER STUN OVERLAY (3-SECOND BOSS STUN FEEDBACK)
+	# =========================================================================
+	_player_stun_root = Control.new()
+	_player_stun_root.name = "PlayerStunOverlay"
+	_player_stun_root.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_player_stun_root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_player_stun_root.visible = false
+	_hud_root.add_child(_player_stun_root)
+
+	_player_stun_vignette = ColorRect.new()
+	_player_stun_vignette.name = "PlayerStunVignette"
+	_player_stun_vignette.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_player_stun_vignette.color = Color(0.95, 0.72, 0.24, 0.16)
+	_player_stun_vignette.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_player_stun_root.add_child(_player_stun_vignette)
+
+	var stun_center := CenterContainer.new()
+	stun_center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	stun_center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_player_stun_root.add_child(stun_center)
+
+	_player_stun_panel = PanelContainer.new()
+	_player_stun_panel.name = "PlayerStunPanel"
+	_player_stun_panel.custom_minimum_size = Vector2(390, 0)
+	_player_stun_panel.add_theme_stylebox_override("panel", _make_card_style(Color("#2B1810"), COL_GOLD_BRIGHT, 0.92))
+	_player_stun_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stun_center.add_child(_player_stun_panel)
+
+	var stun_box := VBoxContainer.new()
+	stun_box.alignment = BoxContainer.ALIGNMENT_CENTER
+	stun_box.add_theme_constant_override("separation", 6)
+	stun_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_player_stun_panel.add_child(stun_box)
+
+	_player_stun_title_label = Label.new()
+	_player_stun_title_label.text = "✦  %s  ✦" % Loc.t(&"hud_player_stunned_title")
+	_player_stun_title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_player_stun_title_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_style_label(_player_stun_title_label, serif, 28, COL_GOLD_BRIGHT, 2)
+	stun_box.add_child(_player_stun_title_label)
+
+	_player_stun_sub_label = Label.new()
+	_player_stun_sub_label.text = Loc.t(&"hud_player_stunned_sub", [3.0])
+	_player_stun_sub_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	_player_stun_sub_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_style_label(_player_stun_sub_label, _font_ui_bold, 14, COL_IVORY)
+	stun_box.add_child(_player_stun_sub_label)
+
+	_player_stun_bar = ProgressBar.new()
+	_player_stun_bar.max_value = 3.0
+	_player_stun_bar.value = 3.0
+	_player_stun_bar.show_percentage = false
+	_player_stun_bar.custom_minimum_size = Vector2(340, 10)
+	_player_stun_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_player_stun_bar.add_theme_stylebox_override("background", _make_bar_bg_style())
+	_player_stun_bar.add_theme_stylebox_override("fill", _make_bar_fill_style(COL_GOLD_BRIGHT))
+	stun_box.add_child(_player_stun_bar)
 
 	# =========================================================================
 	# PAUSE, DEFEAT & VICTORY OVERLAYS
