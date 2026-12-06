@@ -57,14 +57,14 @@ func test_01_definitions_weights_wave1_exclusion_and_single_golden_per_run(t: Re
 	t.assert_not_null(red, "Red gift definition loaded")
 	t.assert_not_null(gold, "Golden gift definition loaded")
 
-	t.assert_eq(blue.display_name_ru, "Зимний рывок", "Blue Russian name")
+	t.assert_eq(blue.display_name_ru, "Ледяной каток", "Blue Russian name")
 	t.assert_eq(red.display_name_ru, "Бесконечная метель", "Red Russian name")
 	t.assert_eq(gold.display_name_ru, "Рождественское чудо", "Golden Russian name")
 	t.assert_approx(blue.spawn_weight, 65.0, 0.01, "Blue weight = 65")
 	t.assert_approx(red.spawn_weight, 30.0, 0.01, "Red weight = 30")
 	t.assert_approx(gold.spawn_weight, 5.0, 0.01, "Golden weight = 5")
-	t.assert_approx(blue.duration, 12.0, 0.01, "Blue duration = 12s")
-	t.assert_approx(blue.effect_strength, 1.5, 0.001, "Blue speed multiplier = 1.5")
+	t.assert_approx(blue.duration, 5.0, 0.01, "Blue duration = 5s")
+	t.assert_approx(blue.effect_strength, 1.0, 0.001, "Blue strength = 1.0 (map ice, no speed boost)")
 	t.assert_approx(red.duration, 10.0, 0.01, "Red duration = 10s")
 	t.assert_true(gold.is_instant, "Golden gift is instant event")
 	t.assert_eq(gold.min_wave, 2, "Golden gift min_wave = 2")
@@ -254,56 +254,71 @@ func test_04_blue_gift_winter_rush_speed_modifiers_coexistence_and_refresh(t: Re
 	var player := _gm.player
 	var sb := player.get_snowball_controller()
 	var bc := _gm.buff_controller
+	var sg := _gm.snow_grid
 	var base_spd := player.base_move_speed
 
-	# 0 snowballs baseline
+	# 0 snowballs baseline, no ice on floor
 	sb.set_snowballs_for_test(0, 8.0)
 	t.assert_approx(player.get_current_move_speed(), base_spd, 0.001, "Baseline speed with 0 snowballs")
+	t.assert_false(sg.is_map_ice_active(), "Map ice inactive before Blue gift")
 
-	# Collect Blue gift -> exact +50% speed
+	# Spawn ordinary mice (Soldier + Archer) to verify they slip & fall on the 5s ice
+	var soldier := _gm.spawn_mouse_soldier("RouteA", false, Vector3(-6.0, 0.0, -5.0))
+	var archer := _gm.spawn_mouse_archer("RouteB", false, Vector3(6.0, 0.0, -5.0))
+	t.assert_false(soldier.is_slipped_on_ice(), "Soldier upright before ice")
+	t.assert_false(archer.is_slipped_on_ice(), "Archer upright before ice")
+
+	# Collect Blue gift -> 5.0s map-wide Ice Rink (no player speed boost!)
 	var g := _gm.gift_manager.spawn_gift_of_type(GiftDefinitionScript.GiftType.BLUE_WINTER_RUSH, Vector3(-5.2, 0.0, 7.6))
 	g.step_gift(2.0)
 	player.place_at(g.global_position)
 	g.try_collect_by(player)
-	t.assert_true(bc.has_buff(PlayerBuffControllerScript.BuffType.WINTER_RUSH), "WINTER_RUSH active")
-	t.assert_approx(bc.get_remaining_duration(PlayerBuffControllerScript.BuffType.WINTER_RUSH), 12.0, 0.05, "WINTER_RUSH duration = 12s")
-	t.assert_approx(player.base_move_speed, base_spd, 0.001, "base_move_speed is NEVER overwritten")
-	t.assert_approx(player.get_current_move_speed(), base_spd * 1.5, 0.001, "Exact +50%% speed with 0 snowballs")
+	t.assert_true(bc.has_buff(PlayerBuffControllerScript.BuffType.WINTER_RUSH), "Ice Rink buff active")
+	t.assert_true(bc.has_map_ice(), "PlayerBuffController reports map ice active")
+	t.assert_true(sg.is_map_ice_active(), "SnowGridSystem activates map-wide ice")
+	t.assert_approx(bc.get_remaining_duration(PlayerBuffControllerScript.BuffType.WINTER_RUSH), 5.0, 0.05, "Blue Ice Rink duration = 5s")
+	t.assert_approx(player.get_current_move_speed(), base_spd, 0.001, "Blue gift no longer boosts player move speed")
 
-	# Combine properly with existing snow slowdown modifier (5 snowballs -> 0.88 * 1.5)
-	sb.set_snowballs_for_test(5, 8.0)
-	var expected_slow := sb.get_speed_multiplier() * 1.5
-	t.assert_approx(player.get_current_speed_multiplier(), expected_slow, 0.001, "Winter Rush combines multiplicatively with snow slowdown")
+	# Ordinary mice immediately slip & topple onto the ice
+	for _i in range(15):
+		soldier.step_ai(0.05)
+		archer.step_ai(0.05)
+	t.assert_true(soldier.is_slipped_on_ice(), "Ordinary Mouse Soldier slips and falls on map ice")
+	t.assert_true(archer.is_slipped_on_ice(), "Ordinary Mouse Archer slips and falls on map ice")
+	t.assert_true(absf(soldier._visual_root.rotation.z) > 0.9, "Fallen Mouse Soldier visibly tilted onto side")
+	t.assert_true(absf(archer._visual_root.rotation.z) > 0.9, "Fallen Mouse Archer visibly tilted onto side")
 
-	# Camera switch (FP <-> Iso) preserves Winter Rush speed bonus (edge case 7)
-	_gm.set_camera_view_mode(false, false)
-	t.assert_approx(player.get_current_speed_multiplier(), expected_slow, 0.001, "Speed bonus preserved in Isometric mode")
-	_gm.set_camera_view_mode(true, false)
-	t.assert_approx(player.get_current_speed_multiplier(), expected_slow, 0.001, "Speed bonus preserved after returning to First-Person mode")
+	# Rat King boss stays upright (only ordinary mice fall)
+	var boss := _gm.spawn_rat_king("RouteC", false)
+	boss.start_battle_after_intro()
+	boss.step_ai(0.1)
+	t.assert_eq(boss.state, RatKingController.BossState.APPROACH, "Rat King boss does NOT fall on ice")
+	boss.queue_free()
 
-	# Repeated blue gift pickup refreshes duration to 12.0s WITHOUT stacking speed (edge case 9)
-	bc.step_buffs(5.0)
-	t.assert_approx(bc.get_remaining_duration(PlayerBuffControllerScript.BuffType.WINTER_RUSH), 7.0, 0.05, "5s elapsed -> 7s remaining")
-	bc.activate_buff(PlayerBuffControllerScript.BuffType.WINTER_RUSH, 12.0, 1.5)
-	t.assert_approx(bc.get_remaining_duration(PlayerBuffControllerScript.BuffType.WINTER_RUSH), 12.0, 0.05, "Duplicate Winter Rush refreshed to 12s")
-	t.assert_approx(bc.get_movement_speed_multiplier(), 1.5, 0.001, "Speed multiplier NEVER stacks above 1.5x")
+	# Repeated blue gift pickup refreshes duration cleanly to 5.0s
+	bc.step_buffs(2.0)
+	t.assert_approx(bc.get_remaining_duration(PlayerBuffControllerScript.BuffType.WINTER_RUSH), 3.0, 0.05, "2s elapsed -> 3s remaining")
+	bc.activate_buff(PlayerBuffControllerScript.BuffType.WINTER_RUSH, 5.0, 1.0)
+	t.assert_approx(bc.get_remaining_duration(PlayerBuffControllerScript.BuffType.WINTER_RUSH), 5.0, 0.05, "Duplicate Ice Rink refreshed to 5s")
 
-	# Coexistence with Red gift (edge case 8): expiring Red leaves Blue active!
+	# Coexistence with Red gift: expiring Blue leaves Red active!
 	bc.activate_buff(PlayerBuffControllerScript.BuffType.ENDLESS_BLIZZARD, 10.0, 1.0)
-	t.assert_eq(bc.get_active_buff_count(), 2, "Winter Rush and Endless Blizzard coexist simultaneously")
+	t.assert_eq(bc.get_active_buff_count(), 2, "Ice Rink and Endless Blizzard coexist simultaneously")
 	_gm.step_gameplay_progression(0.05)
 	t.assert_eq(_gm.hud.get_visible_buff_card_count(), 2, "HUD shows 2 simultaneous buff cards")
 
-	bc.step_buffs(10.1)
-	t.assert_false(bc.has_buff(PlayerBuffControllerScript.BuffType.ENDLESS_BLIZZARD), "Red expired after 10s")
-	t.assert_true(bc.has_buff(PlayerBuffControllerScript.BuffType.WINTER_RUSH), "Blue still active with ~1.9s left")
-	t.assert_approx(bc.get_movement_speed_multiplier(), 1.5, 0.001, "Blue speed bonus intact after Red expired")
+	# Blue expires after 5s -> ice melts & surviving ordinary mice stand back up while Red stays active
+	bc.step_buffs(5.1)
+	t.assert_false(bc.has_buff(PlayerBuffControllerScript.BuffType.WINTER_RUSH), "Blue Ice Rink expired after 5s")
+	t.assert_false(sg.is_map_ice_active(), "SnowGridSystem deactivated map ice on expiration")
+	t.assert_true(bc.has_buff(PlayerBuffControllerScript.BuffType.ENDLESS_BLIZZARD), "Red Endless Blizzard still active")
 
-	# Blue expires -> exact normal speed restored
-	bc.step_buffs(2.5)
-	t.assert_false(bc.has_buff(PlayerBuffControllerScript.BuffType.WINTER_RUSH), "Blue expired after 12s")
-	sb.set_snowballs_for_test(0, 8.0)
-	t.assert_approx(player.get_current_move_speed(), base_spd, 0.001, "Exact base move speed restored after expiration")
+	soldier.step_ai(0.05)
+	archer.step_ai(0.05)
+	t.assert_false(soldier.is_slipped_on_ice(), "Mouse Soldier recovers upright after ice melts")
+	t.assert_false(archer.is_slipped_on_ice(), "Mouse Archer recovers upright after ice melts")
+	t.assert_approx(soldier._visual_root.rotation.z, 0.0, 0.01, "Mouse Soldier upright rotation restored")
+	t.assert_approx(archer._visual_root.rotation.z, 0.0, 0.01, "Mouse Archer upright rotation restored")
 
 
 func test_05_red_gift_endless_blizzard_empty_inventory_viewmodel_and_wall_repair_rules(t: RefCounted) -> void:
@@ -446,7 +461,7 @@ func test_06_golden_gift_christmas_miracle_wave_enemies_spawn_queue_and_boss_rul
 	t.assert_true(wm.currently_alive_enemies > 0, "Final living Wave 1 enemies present")
 	gmgr.apply_gift_effect(gold_def)
 	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.PREPARATION_1, "Golden gift defeating final living wave enemy completes Wave 1")
-	t.assert_eq(_gm.total_defeated_enemies, 12, "Exact 12 Wave 1 enemies counted once each")
+	t.assert_eq(_gm.total_defeated_enemies, 8, "Exact 8 Wave 1 enemies counted once each")
 
 	# Edge cases 16, 17, 18, 19: Boss Battle + reinforcements + phase threshold + multi-crown + non-lethal clamp >= 1 HP!
 	_gm.start_boss_intro()
@@ -463,8 +478,8 @@ func test_06_golden_gift_christmas_miracle_wave_enemies_spawn_queue_and_boss_rul
 	_gm.spawn_mouse_archer("RouteB", false, Vector3(6.0, 0.0, -4.0), true)
 	t.assert_eq(_gm.get_living_boss_reinforcement_count(), 2, "2 boss reinforcements alive")
 
-	# Set boss right above Phase 2 threshold (220 HP / 300 HP) -> 10% damage (30 HP) drops to 190 HP (crosses Phase 2 at 210 HP!)
-	boss.current_hp = 220.0
+	# Set boss right above Phase 2 threshold (165 HP / 220 HP) -> 10% damage (22 HP) drops to 143 HP (crosses Phase 2 at 154 HP!)
+	boss.current_hp = 165.0
 	var phases_seen: Array[int] = []
 	var crowns_lost: Array[int] = []
 	boss.phase_changed.connect(func(_p: int, np: int) -> void: phases_seen.append(np))
@@ -473,16 +488,16 @@ func test_06_golden_gift_christmas_miracle_wave_enemies_spawn_queue_and_boss_rul
 	var boss_summary := gmgr.apply_gift_effect(gold_def)
 	t.assert_eq(int(boss_summary["defeated_ordinary_count"]), 2, "Boss reinforcements defeated by Christmas Miracle")
 	t.assert_eq(_gm.get_living_boss_reinforcement_count(), 0, "Reinforcement registry cleared cleanly")
-	t.assert_approx(float(boss_summary["boss_damage_dealt"]), 30.0, 0.01, "Boss took exact 10%% max HP (30 HP)")
-	t.assert_approx(boss.current_hp, 190.0, 0.01, "Boss HP reduced 220 -> 190")
+	t.assert_approx(float(boss_summary["boss_damage_dealt"]), 22.0, 0.01, "Boss took exact 10%% max HP (22 HP)")
+	t.assert_approx(boss.current_hp, 143.0, 0.01, "Boss HP reduced 165 -> 143")
 	t.assert_eq(boss.get_phase(), 2, "Boss phase transition triggered cleanly to Phase 2")
 	t.assert_true(phases_seen.has(2), "phase_changed signal emitted for Phase 2")
 	t.assert_true(crowns_lost.size() >= 1, "Crown progression processed cleanly")
 
-	# Multi-crown threshold test (simulate high-ratio call or crossing 2 crowns): verify single-fire per crown
-	boss.current_hp = 135.0
+	# Multi-crown threshold test (simulate high-ratio call or crossing 2+ crowns): verify single-fire per crown
+	boss.current_hp = 99.0
 	boss.remaining_crowns = 4
-	boss.apply_christmas_miracle_damage(0.32) # -96 HP -> 39 HP (4 -> 1 crowns = 3 crowns crossed!)
+	boss.apply_christmas_miracle_damage(0.32) # -70.4 HP -> 28.6 HP (4 -> 1 crowns = 3 crowns crossed!)
 	t.assert_eq(boss.remaining_crowns, 1, "Multi-crown drop computed accurately")
 	t.assert_eq(boss.get_phase(), 3, "Crossed cleanly into Phase 3")
 
@@ -501,15 +516,15 @@ func test_07_state_transitions_pause_prep_boss_intro_victory_defeat_restart_and_
 	var bc := _gm.buff_controller
 
 	# Edge case 12 & 20-22: Pause during tree charging, gift flight, and active buff freezes all timers
-	bc.activate_buff(PlayerBuffControllerScript.BuffType.WINTER_RUSH, 12.0, 1.5)
+	bc.activate_buff(PlayerBuffControllerScript.BuffType.WINTER_RUSH, 5.0, 1.0)
 	gmgr.time_until_next_gift = 0.8
 	gmgr.step_gift_manager(0.1) # Enter ANTICIPATION
 	t.assert_eq(gmgr.tree_stage, ChristmasGiftManagerScript.TreeMagicStage.ANTICIPATION, "Tree charging before pause")
 
 	_gm.set_paused(true)
 	t.assert_true(bc.are_timers_frozen(), "Buff timers frozen while paused")
-	bc.step_buffs(5.0)
-	t.assert_approx(bc.get_remaining_duration(PlayerBuffControllerScript.BuffType.WINTER_RUSH), 12.0, 0.01, "Buff duration unchanged during pause")
+	bc.step_buffs(2.0)
+	t.assert_approx(bc.get_remaining_duration(PlayerBuffControllerScript.BuffType.WINTER_RUSH), 5.0, 0.01, "Buff duration unchanged during pause")
 	gmgr.step_gift_manager(5.0)
 	t.assert_approx(gmgr.time_until_next_gift, 0.7, 0.02, "Gift spawn timer unchanged during pause")
 	_gm.set_paused(false)
@@ -522,14 +537,14 @@ func test_07_state_transitions_pause_prep_boss_intro_victory_defeat_restart_and_
 	_gm._start_preparation(ParlorGameManagerScript.GameState.PREPARATION_1, 20.0)
 	t.assert_eq(gmgr.active_gift, null, "Flying gift safely removed on wave end")
 	t.assert_approx(gmgr.time_until_next_gift, 14.0, 0.01, "Countdown preserved at 14.0s during preparation")
-	bc.step_buffs(4.0)
-	t.assert_approx(bc.get_remaining_duration(PlayerBuffControllerScript.BuffType.WINTER_RUSH), 8.0, 0.05, "Active buff ticks down naturally during preparation")
+	bc.step_buffs(2.0)
+	t.assert_approx(bc.get_remaining_duration(PlayerBuffControllerScript.BuffType.WINTER_RUSH), 3.0, 0.05, "Active buff ticks down naturally during preparation")
 
 	# Boss Intro freezes active buffs and resumes them on BOSS_BATTLE
 	_gm.start_boss_intro()
 	t.assert_true(bc.are_timers_frozen(), "Buff timers frozen during BOSS_INTRO")
-	bc.step_buffs(5.0)
-	t.assert_approx(bc.get_remaining_duration(PlayerBuffControllerScript.BuffType.WINTER_RUSH), 8.0, 0.05, "Buff timer preserved across BOSS_INTRO")
+	bc.step_buffs(2.0)
+	t.assert_approx(bc.get_remaining_duration(PlayerBuffControllerScript.BuffType.WINTER_RUSH), 3.0, 0.05, "Buff timer preserved across BOSS_INTRO")
 	for _i in range(55):
 		_gm.cinematics.step_cinematic(0.1)
 		if _gm.current_state == ParlorGameManagerScript.GameState.BOSS_BATTLE:
@@ -606,7 +621,7 @@ func test_08_wave3_and_boss_performance_benchmark_with_active_gifts_and_vfx(t: R
 		wm.step_wave(0.25)
 		if wm.currently_alive_enemies >= 14:
 			break
-	bc.activate_buff(PlayerBuffControllerScript.BuffType.WINTER_RUSH, 12.0, 1.5)
+	bc.activate_buff(PlayerBuffControllerScript.BuffType.WINTER_RUSH, 5.0, 1.0)
 	bc.activate_buff(PlayerBuffControllerScript.BuffType.ENDLESS_BLIZZARD, 10.0, 1.0)
 	var g := gmgr.spawn_gift_of_type(GiftDefinitionScript.GiftType.RED_ENDLESS_BLIZZARD)
 	g.step_gift(2.0)

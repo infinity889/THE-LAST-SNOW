@@ -214,8 +214,8 @@ func test_04_parlor_kazakh_localization_and_live_pause_switching(t: RefCounted) 
 	t.assert_eq(((pause_info["buttons"] as Array)[0]["button"] as Button).text, "Жалғастыру", "Pause Resume button live-updated to KK")
 
 	var buff_card_info: Dictionary = _gm.hud._buff_cards[0]
-	t.assert_true((buff_card_info["title"] as Label).text.contains("Қысқы серпіліс"), "Active buff card title live-updated to KK")
-	t.assert_eq((buff_card_info["subtitle"] as Label).text, "+50% жылдамдық", "Active buff card subtitle live-updated to KK")
+	t.assert_true((buff_card_info["title"] as Label).text.contains("Мұз айдыны"), "Active buff card title live-updated to KK")
+	t.assert_eq((buff_card_info["subtitle"] as Label).text, "Едендегі мұз · тышқандар құлайды", "Active buff card subtitle live-updated to KK")
 
 	# Also verify intro & victory cinematics in Kazakh
 	_gm.set_paused(false)

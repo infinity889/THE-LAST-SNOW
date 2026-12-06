@@ -305,13 +305,14 @@ func test_04_independent_wall_health_damage_tiers_enemy_attacks_and_destruction(
 	t.assert_true(east.current_health < east_before, "wall inside fireplace heat zone takes gradual heat melting damage")
 	_gm.fireplace_heat._heat_origin = saved_origin
 
-	# Rat King smashes intact snow wall without being permanently immobilized
+	# Rat King in SIEGE mode smashes intact snow wall without being permanently immobilized
 	var boss := _gm.spawn_rat_king("RouteC")
+	boss._set_target_mode(RatKingController.TargetMode.SIEGE, false)
 	boss._enter_state(RatKingController.BossState.APPROACH, 0.0)
 	boss.global_position = north.global_position + Vector3(0.0, 0.0, -1.2)
 	boss._waypoint_index = boss._waypoints.size() - 1
 	var north_hp_before := north.current_health
-	for _i in range(30):
+	for _i in range(60):
 		boss.step_ai(0.2)
 		if north.is_destroyed():
 			break

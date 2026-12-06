@@ -38,26 +38,26 @@ func test_01_wave_definitions_exact_counts_compositions_and_caps(t: RefCounted) 
 	var w1 := defs[0]
 	t.assert_eq(int(w1["wave_number"]), 1, "Wave 1 number")
 	t.assert_eq(String(w1["wave_name"]), "ПЕРВОЕ НАСТУПЛЕНИЕ", "Wave 1 Russian name")
-	t.assert_eq(int(w1["soldier_count"]), 12, "Wave 1 has 12 soldiers")
+	t.assert_eq(int(w1["soldier_count"]), 8, "Wave 1 has 8 soldiers")
 	t.assert_eq(int(w1["archer_count"]), 0, "Wave 1 has 0 archers")
 	t.assert_eq(int(w1["max_simultaneous"]), 5, "Wave 1 max simultaneous = 5")
-	t.assert_approx(float(w1["preparation_duration"]), 20.0, 0.01, "Wave 1 prep = 20s")
+	t.assert_approx(float(w1["preparation_duration"]), 6.0, 0.01, "Wave 1 prep = 6s")
 
 	var w2 := defs[1]
 	t.assert_eq(int(w2["wave_number"]), 2, "Wave 2 number")
 	t.assert_eq(String(w2["wave_name"]), "ТАКТИЧЕСКОЕ НАСТУПЛЕНИЕ", "Wave 2 Russian name")
-	t.assert_eq(int(w2["soldier_count"]), 12, "Wave 2 has 12 soldiers")
-	t.assert_eq(int(w2["archer_count"]), 4, "Wave 2 has 4 archers")
+	t.assert_eq(int(w2["soldier_count"]), 8, "Wave 2 has 8 soldiers")
+	t.assert_eq(int(w2["archer_count"]), 3, "Wave 2 has 3 archers")
 	t.assert_eq(int(w2["max_simultaneous"]), 6, "Wave 2 max simultaneous = 6")
-	t.assert_eq((w2["groups"] as Array).size(), 4, "Wave 2 has 4 attack groups")
+	t.assert_eq((w2["groups"] as Array).size(), 3, "Wave 2 has 3 attack groups")
 
 	var w3 := defs[2]
 	t.assert_eq(int(w3["wave_number"]), 3, "Wave 3 number")
 	t.assert_eq(String(w3["wave_name"]), "ПОСЛЕДНЯЯ ОБОРОНА", "Wave 3 Russian name")
-	t.assert_eq(int(w3["soldier_count"]), 18, "Wave 3 has 18 soldiers")
-	t.assert_eq(int(w3["archer_count"]), 6, "Wave 3 has 6 archers")
+	t.assert_eq(int(w3["soldier_count"]), 11, "Wave 3 has 11 soldiers")
+	t.assert_eq(int(w3["archer_count"]), 4, "Wave 3 has 4 archers")
 	t.assert_eq(int(w3["max_simultaneous"]), 8, "Wave 3 max simultaneous = 8")
-	t.assert_eq((w3["groups"] as Array).size(), 4, "Wave 3 has 4 major attack groups")
+	t.assert_eq((w3["groups"] as Array).size(), 3, "Wave 3 has 3 attack groups")
 
 	# Verify expanded spawn queue counts match declared totals for every wave
 	_gm.initialize_and_start(false)
@@ -98,12 +98,12 @@ func test_02_tutorial_skip_isolation_and_intro_watch_vs_skip_parity(t: RefCounte
 	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.WAVE_1, "skip_tutorial after watched intro starts Wave 1")
 	t.assert_true(is_instance_valid(scout) and scout.is_in_group(&"mouse_enemies"), "cutscene mouse soldier stays alive into Wave 1")
 	t.assert_true(_gm.wave_manager.is_registered_wave_enemy(scout), "cutscene mouse soldier is adopted into Wave 1 tracking")
-	t.assert_eq(_gm.wave_manager.total_planned_enemies, 12, "Wave 1 total planned count remains exact 12 with adopted vanguard")
+	t.assert_eq(_gm.wave_manager.total_planned_enemies, 8, "Wave 1 total planned count remains exact 8 with adopted vanguard")
 	t.assert_eq(_gm.wave_manager.currently_alive_enemies, 1, "Wave 1 starts with 1 alive enemy (adopted cutscene mouse)")
-	t.assert_eq(_gm.wave_manager.remaining_to_spawn, 11, "Wave 1 schedules 11 remaining enemies after adopting cutscene mouse")
-	t.assert_eq(_gm.wave_manager.get_remaining_enemies(), 12, "Wave 1 remaining total is exact 12")
-	_simulate_clear_current_wave(12, 5, t, 1)
-	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.PREPARATION_1, "Wave 1 completes cleanly after defeating cutscene mouse + 11 spawns")
+	t.assert_eq(_gm.wave_manager.remaining_to_spawn, 7, "Wave 1 schedules 7 remaining enemies after adopting cutscene mouse")
+	t.assert_eq(_gm.wave_manager.get_remaining_enemies(), 8, "Wave 1 remaining total is exact 8")
+	_simulate_clear_current_wave(8, 5, t, 1)
+	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.PREPARATION_1, "Wave 1 completes cleanly after defeating cutscene mouse + 7 spawns")
 
 	# Run 2: Skip intro immediately (before Scene 7) -> 100% parity including private scout mouse!
 	_gm.start_new_game_with_intro()
@@ -134,7 +134,7 @@ func test_02_tutorial_skip_isolation_and_intro_watch_vs_skip_parity(t: RefCounte
 	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.WAVE_1, "defeating cutscene scout transitions cleanly to Wave 1")
 	t.assert_false(_gm.hud.is_tutorial_card_visible(), "tutorial card hidden once Wave 1 starts")
 	t.assert_false(_gm.hud.is_scout_tracker_visible(), "scout marker hidden once scout is defeated")
-	t.assert_eq(_gm.wave_manager.get_remaining_enemies(), 12, "Wave 1 starts with full 12 enemies after scout defeated in tutorial")
+	t.assert_eq(_gm.wave_manager.get_remaining_enemies(), 8, "Wave 1 starts with full 8 enemies after scout defeated in tutorial")
 
 	# Restart without intro -> enter Step 3 spawns full-speed scout at Hole A; skipping tutorial adopts it into Wave 1
 	_gm.restart_game(false)
@@ -148,7 +148,7 @@ func test_02_tutorial_skip_isolation_and_intro_watch_vs_skip_parity(t: RefCounte
 	_gm.skip_tutorial()
 	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.WAVE_1, "skip_tutorial starts Wave 1")
 	t.assert_true(is_instance_valid(step3_scout) and _gm.wave_manager.is_registered_wave_enemy(step3_scout), "living scout adopted into Wave 1 on tutorial skip")
-	t.assert_eq(_gm.wave_manager.get_remaining_enemies(), 12, "Wave 1 total remains exact 12 with adopted scout")
+	t.assert_eq(_gm.wave_manager.get_remaining_enemies(), 8, "Wave 1 total remains exact 8 with adopted scout")
 
 
 func test_03_full_playthrough_wave1_to_boss_victory_and_accurate_stats(t: RefCounted) -> void:
@@ -168,11 +168,11 @@ func test_03_full_playthrough_wave1_to_boss_victory_and_accurate_stats(t: RefCou
 	_gm.skip_tutorial()
 	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.WAVE_1, "in WAVE_1")
 
-	# Clear Wave 1 (12 Soldiers), verifying simultaneous cap <= 5 & timer alone never completes wave
-	var w1_peak := _simulate_clear_current_wave(12, 5, t, 1)
+	# Clear Wave 1 (8 Soldiers), verifying simultaneous cap <= 5 & timer alone never completes wave
+	var w1_peak := _simulate_clear_current_wave(8, 5, t, 1)
 	t.assert_true(w1_peak <= 5, "Wave 1 respected max_simultaneous <= 5 (peak=%d)" % w1_peak)
 	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.PREPARATION_1, "Wave 1 -> PREPARATION_1")
-	t.assert_approx(_gm.preparation_time_remaining, 20.0, 0.05, "PREPARATION_1 starts at 20s")
+	t.assert_approx(_gm.preparation_time_remaining, 6.0, 0.05, "PREPARATION_1 starts at 6s")
 
 	# During Preparation 1: damage castle & wall, verify they are NOT auto-restored and repair works!
 	_gm.castle_health.take_damage(18.0)
@@ -185,44 +185,44 @@ func test_03_full_playthrough_wave1_to_boss_victory_and_accurate_stats(t: RefCou
 	t.assert_true(bool(rep_res["ok"]), "wall repair works during preparation period")
 	t.assert_approx(south_wall.current_health, 85.0, 0.01, "wall repaired from 60 -> 85 HP")
 
-	# Step full 20s preparation countdown (globe continues ticking too!)
+	# Step full 6s preparation countdown (globe continues ticking too!)
 	var globe_t_before := _gm.snow_globe.time_remaining
-	for _i in range(41):
+	for _i in range(20):
 		_gm.step_gameplay_progression(0.5)
 		_gm.snow_globe.step_globe(0.5)
 		if _gm.current_state == ParlorGameManagerScript.GameState.WAVE_2:
 			break
-	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.WAVE_2, "PREPARATION_1 -> WAVE_2 after 20s")
+	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.WAVE_2, "PREPARATION_1 -> WAVE_2 after 6s")
 	t.assert_approx(_gm.castle_health.current_hp, 82.0, 0.01, "castle HP persisted across preparation (not auto-healed)")
 	t.assert_approx(south_wall.current_health, 85.0, 0.01, "wall HP persisted across preparation (not auto-restored)")
 	t.assert_eq(sb.get_snowball_count(), 2, "snowball inventory persisted across preparation (not auto-refilled)")
 	t.assert_true(_gm.snow_globe.time_remaining < globe_t_before or _gm.snow_globe.pulse_count > 0, "snow globe recharged during preparation")
 
-	# Clear Wave 2 (12 Soldiers + 4 Archers = 16), verifying simultaneous cap <= 6
-	var w2_peak := _simulate_clear_current_wave(16, 6, t, 2)
+	# Clear Wave 2 (8 Soldiers + 3 Archers = 11), verifying simultaneous cap <= 6
+	var w2_peak := _simulate_clear_current_wave(11, 6, t, 2)
 	t.assert_true(w2_peak <= 6, "Wave 2 respected max_simultaneous <= 6 (peak=%d)" % w2_peak)
 	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.PREPARATION_2, "Wave 2 -> PREPARATION_2")
 	_gm.skip_preparation()
 	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.WAVE_3, "PREPARATION_2 early skip -> WAVE_3")
 
-	# Clear Wave 3 (18 Soldiers + 6 Archers = 24), verifying simultaneous cap <= 8
-	var w3_peak := _simulate_clear_current_wave(24, 8, t, 3)
+	# Clear Wave 3 (11 Soldiers + 4 Archers = 15), verifying simultaneous cap <= 8
+	var w3_peak := _simulate_clear_current_wave(15, 8, t, 3)
 	t.assert_true(w3_peak <= 8, "Wave 3 respected max_simultaneous <= 8 (peak=%d)" % w3_peak)
 	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.BOSS_PREPARATION, "Wave 3 -> BOSS_PREPARATION")
-	t.assert_approx(_gm.preparation_time_remaining, 20.0, 0.05, "BOSS_PREPARATION starts at 20s")
+	t.assert_approx(_gm.preparation_time_remaining, 6.0, 0.05, "BOSS_PREPARATION starts at 6s")
 
 	# Advance Boss Preparation -> BOSS_INTRO
 	_gm.skip_preparation()
 	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.BOSS_INTRO, "BOSS_PREPARATION -> BOSS_INTRO")
 	t.assert_not_null(_gm.active_boss, "Mouse King spawned for Boss Intro")
 	var boss := _gm.active_boss
-	t.assert_approx(boss.max_hp, 300.0, 0.01, "Mouse King starts with 300 HP")
+	t.assert_approx(boss.max_hp, 220.0, 0.01, "Mouse King starts with 220 HP")
 	t.assert_eq(boss.remaining_crowns, 7, "Mouse King starts with 7 crowns")
 	t.assert_eq(boss.get_phase(), 1, "Mouse King starts in Phase 1")
 
 	# Verify NO damage can occur during Boss Intro
 	t.assert_false(boss.apply_snowball_impact(20.0, Vector3.BACK, 5.0, 8.0, 8001), "Boss immune to damage during Boss Intro")
-	t.assert_approx(boss.current_hp, 300.0, 0.01, "Boss HP unchanged during Boss Intro")
+	t.assert_approx(boss.current_hp, 220.0, 0.01, "Boss HP unchanged during Boss Intro")
 
 	# Complete 5s Boss Intro -> BOSS_BATTLE
 	for _i in range(55):
@@ -259,25 +259,25 @@ func test_03_full_playthrough_wave1_to_boss_victory_and_accurate_stats(t: RefCou
 		imm_id += 1
 	t.assert_ne(boss.state, RatKingController.BossState.STUNNED, "Anti-stunlock prevents immediate re-stun during immunity window")
 
-	# Damage boss through Phase 1 -> Phase 2 (<= 70% = 210 HP)
+	# Damage boss through Phase 1 -> Phase 2 (<= 70% = 154 HP)
 	var proj_id := 8100
-	while boss.current_hp > 205.0:
+	while boss.current_hp > 152.0:
 		boss.apply_snowball_impact(20.0, Vector3.BACK, 5.0, 8.0, proj_id)
 		proj_id += 1
 	t.assert_eq(boss.get_phase(), 2, "Boss enters Phase 2 (Royal Command) at <= 70% HP")
 
-	# Verify Phase 2 Royal Command spawns reinforcements and enforces caps (<=4 alive, <=9 total)
+	# Verify Phase 2 Royal Command spawns reinforcements and enforces caps (<=3 alive, <=5 total)
 	for _c in range(6):
 		boss._royal_command_cooldown = 0.0
 		boss._enter_state(RatKingController.BossState.APPROACH, 0.0)
 		boss.step_ai(0.1)
 		boss.step_ai(1.5)
-	t.assert_true(_gm.get_living_boss_reinforcement_count() <= 4, "Boss living reinforcements capped at <= 4 (got %d)" % _gm.get_living_boss_reinforcement_count())
-	t.assert_true(boss.total_reinforcements_summoned <= 9, "Boss total Phase 2 reinforcements capped at <= 9 (got %d)" % boss.total_reinforcements_summoned)
-	t.assert_true(boss.total_reinforcements_summoned >= 3, "Boss actually summoned Phase 2 reinforcements")
+	t.assert_true(_gm.get_living_boss_reinforcement_count() <= 3, "Boss living reinforcements capped at <= 3 (got %d)" % _gm.get_living_boss_reinforcement_count())
+	t.assert_true(boss.total_reinforcements_summoned <= 5, "Boss total Phase 2 reinforcements capped at <= 5 (got %d)" % boss.total_reinforcements_summoned)
+	t.assert_true(boss.total_reinforcements_summoned >= 2, "Boss actually summoned Phase 2 reinforcements")
 
-	# Damage boss into Phase 3 (<= 35% = 105 HP)
-	while boss.current_hp > 95.0:
+	# Damage boss into Phase 3 (<= 35% = 77 HP)
+	while boss.current_hp > 75.0:
 		boss.apply_snowball_impact(20.0, Vector3.BACK, 5.0, 8.0, proj_id)
 		proj_id += 1
 	t.assert_eq(boss.get_phase(), 3, "Boss enters Phase 3 (The Last Crown) at <= 35% HP")
@@ -289,6 +289,10 @@ func test_03_full_playthrough_wave1_to_boss_victory_and_accurate_stats(t: RefCou
 	boss.step_ai(0.1)
 	t.assert_eq(boss.total_reinforcements_summoned, summoned_before_p3, "Phase 3 stops summoning new reinforcements")
 
+	# Place boss right in front of the South castle entrance before defeat to verify
+	# the victory cinematic places the Nutcracker well clear of the fallen Rat King.
+	boss.global_position = Vector3(0.0, 0.0, 3.2)
+
 	# Defeat boss with snowballs -> VICTORY_CINEMATIC
 	while boss.state != RatKingController.BossState.DEFEATED:
 		boss.apply_snowball_impact(20.0, Vector3.BACK, 5.0, 8.0, proj_id)
@@ -298,6 +302,8 @@ func test_03_full_playthrough_wave1_to_boss_victory_and_accurate_stats(t: RefCou
 	t.assert_eq(lost_crowns.size(), 7, "Exactly 7 single-fire crown_lost events emitted (got %d)" % lost_crowns.size())
 	t.assert_eq(phases_seen, [1, 2, 3], "Boss progressed cleanly through Phases 1 -> 2 -> 3")
 	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.VICTORY_CINEMATIC, "Boss defeat -> VICTORY_CINEMATIC")
+	var celeb_dist := Vector2(_gm.player.global_position.x - boss.global_position.x, _gm.player.global_position.z - boss.global_position.z).length()
+	t.assert_true(celeb_dist >= 2.8, "Nutcracker victory celebration spot is well clear of fallen Rat King (dist=%.2f)" % celeb_dist)
 
 	# Complete 12s Victory Cinematic -> VICTORY screen with accurate stats
 	for _i in range(130):
@@ -309,12 +315,12 @@ func test_03_full_playthrough_wave1_to_boss_victory_and_accurate_stats(t: RefCou
 
 	var stats := _gm.get_runtime_statistics()
 	t.assert_eq(int(stats["waves_completed"]), 3, "Stats: 3/3 waves completed")
-	t.assert_eq(int(stats["soldiers_defeated"]), 42, "Stats: 42 regular wave soldiers defeated (12+12+18)")
-	t.assert_eq(int(stats["archers_defeated"]), 10, "Stats: 10 regular wave archers defeated (0+4+6)")
+	t.assert_eq(int(stats["soldiers_defeated"]), 27, "Stats: 27 regular wave soldiers defeated (8+8+11)")
+	t.assert_eq(int(stats["archers_defeated"]), 7, "Stats: 7 regular wave archers defeated (0+3+4)")
 	t.assert_true(bool(stats["boss_defeated"]), "Stats: Mouse King defeated")
 	t.assert_eq(int(stats["walls_repaired"]), 1, "Stats: 1 wall repair recorded")
 	t.assert_approx(float(stats["castle_hp"]), 82.0, 0.01, "Stats: remaining castle HP accurate")
-	t.assert_true(float(stats["time_seconds"]) > 15.0, "Stats: real gameplay time recorded")
+	t.assert_true(float(stats["time_seconds"]) > 4.0, "Stats: real gameplay time recorded")
 
 	# Verify exact music/progression signal order (and zero game_lost)
 	t.assert_eq(
@@ -345,7 +351,7 @@ func test_04_safe_entrance_spawning_blocking_deferral_warnings_and_stuck_recover
 	_gm.player.place_at(Vector3(0.0, 0.0, 3.2), Vector3.FORWARD)
 	for _i in range(60):
 		wm.step_wave(0.2)
-	t.assert_eq(wm.total_spawned_enemies + wm.remaining_to_spawn, 12, "Zero planned enemies lost after blocked entrance deferral")
+	t.assert_eq(wm.total_spawned_enemies + wm.remaining_to_spawn, 8, "Zero planned enemies lost after blocked entrance deferral")
 
 	# Stuck recovery test: place a soldier jammed against SofaCollision with zero movement
 	var soldier := _gm.spawn_mouse_soldier("RouteA", false, Vector3(-9.2, 0.0, -11.3))
@@ -549,33 +555,91 @@ func test_08_per_wave_music_tracks_transitions_pause_defeat_and_restart(t: RefCo
 	_gm.set_paused(false)
 	t.assert_approx(player.volume_db, vol_playing, 0.05, "Resume restores wave music volume")
 
-	# Complete Wave 1 -> Preparation 1 returns to calm ambient music
-	_simulate_clear_current_wave(12, 5, t, 1)
+	# Complete Wave 1 -> Preparation 1 plays preparation_music.mp3
+	var prep_stream := audio.get_preparation_music_stream()
+	t.assert_not_null(prep_stream, "Preparation music stream preloaded")
+	if prep_stream != null:
+		t.assert_eq(prep_stream.resource_path, "res://assets/audio/preparation_music.mp3", "Preparation music maps to preparation_music.mp3")
+	_simulate_clear_current_wave(8, 5, t, 1)
 	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.PREPARATION_1, "Entered PREPARATION_1")
-	t.assert_eq(audio.get_active_wave_music(), 0, "Preparation 1 returns to ambient music")
-	t.assert_true(player.playing, "Ambient music playing during Preparation 1")
+	t.assert_eq(audio.get_active_wave_music(), 0, "Preparation 1 clears wave combat music")
+	t.assert_true(audio.is_preparation_music_active(), "Preparation 1 activates preparation music")
+	t.assert_true(player.playing, "Preparation music playing during Preparation 1")
+	t.assert_eq(player.stream.resource_path, "res://assets/audio/preparation_music.mp3", "Preparation 1 plays preparation_music.mp3")
+	if prep_stream is AudioStreamMP3:
+		t.assert_true((prep_stream as AudioStreamMP3).loop, "Preparation MP3 has loop enabled")
 
 	# Wave 2 -> wave_2_music.mp3
 	_gm.skip_preparation()
+	t.assert_false(audio.is_preparation_music_active(), "Wave 2 clears preparation music flag")
 	t.assert_eq(audio.get_active_wave_music(), 2, "Wave 2 activates wave 2 music")
 	t.assert_true(player.playing, "Wave 2 music playing")
 	t.assert_eq(player.stream.resource_path, expected_paths[2], "Wave 2 plays wave_2_music.mp3")
 
-	# Complete Wave 2 -> Preparation 2 returns to calm ambient music
-	_simulate_clear_current_wave(16, 6, t, 2)
+	# Complete Wave 2 -> Preparation 2 plays preparation_music.mp3
+	_simulate_clear_current_wave(11, 6, t, 2)
 	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.PREPARATION_2, "Entered PREPARATION_2")
-	t.assert_eq(audio.get_active_wave_music(), 0, "Preparation 2 returns to ambient music")
+	t.assert_eq(audio.get_active_wave_music(), 0, "Preparation 2 clears wave combat music")
+	t.assert_true(audio.is_preparation_music_active(), "Preparation 2 activates preparation music")
+	t.assert_eq(player.stream.resource_path, "res://assets/audio/preparation_music.mp3", "Preparation 2 plays preparation_music.mp3")
 
 	# Wave 3 -> wave_3_music.mp3
 	_gm.skip_preparation()
+	t.assert_false(audio.is_preparation_music_active(), "Wave 3 clears preparation music flag")
 	t.assert_eq(audio.get_active_wave_music(), 3, "Wave 3 activates wave 3 music")
 	t.assert_true(player.playing, "Wave 3 music playing")
 	t.assert_eq(player.stream.resource_path, expected_paths[3], "Wave 3 plays wave_3_music.mp3")
 
-	# Complete Wave 3 -> Boss Preparation returns to calm ambient music
-	_simulate_clear_current_wave(24, 8, t, 3)
+	# Complete Wave 3 -> Boss Preparation plays preparation_music.mp3
+	_simulate_clear_current_wave(15, 8, t, 3)
 	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.BOSS_PREPARATION, "Entered BOSS_PREPARATION")
-	t.assert_eq(audio.get_active_wave_music(), 0, "Boss Preparation returns to ambient music")
+	t.assert_eq(audio.get_active_wave_music(), 0, "Boss Preparation clears wave combat music")
+	t.assert_true(audio.is_preparation_music_active(), "Boss Preparation activates preparation music")
+	t.assert_eq(player.stream.resource_path, "res://assets/audio/preparation_music.mp3", "Boss Preparation plays preparation_music.mp3")
+	t.assert_false(audio.is_boss_music_active(), "Boss music not active during Boss Preparation")
+
+	# Boss Intro & Boss Battle -> boss_music.mp3 (looping, ducks on pause, stops on victory/defeat/restart)
+	var boss_stream := audio.get_boss_music_stream()
+	t.assert_not_null(boss_stream, "Boss music stream preloaded")
+	if boss_stream != null:
+		t.assert_eq(boss_stream.resource_path, "res://assets/audio/boss_music.mp3", "Boss music maps to boss_music.mp3")
+	_gm.skip_preparation()
+	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.BOSS_INTRO, "Entered BOSS_INTRO")
+	t.assert_false(audio.is_preparation_music_active(), "Boss Intro clears preparation music flag")
+	t.assert_true(audio.is_boss_music_active(), "Boss Intro starts Rat King boss music")
+	t.assert_true(player.playing, "Boss music playing during Boss Intro")
+	t.assert_eq(player.stream.resource_path, "res://assets/audio/boss_music.mp3", "Boss Intro plays boss_music.mp3")
+	if boss_stream is AudioStreamMP3:
+		t.assert_true((boss_stream as AudioStreamMP3).loop, "Boss MP3 has loop enabled")
+
+	_gm.cinematics.finish_boss_intro()
+	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.BOSS_BATTLE, "Entered BOSS_BATTLE")
+	t.assert_true(audio.is_boss_music_active(), "Boss music stays active in BOSS_BATTLE")
+	t.assert_true(player.playing, "Boss music playing in BOSS_BATTLE")
+	t.assert_eq(player.stream.resource_path, "res://assets/audio/boss_music.mp3", "BOSS_BATTLE plays boss_music.mp3")
+
+	audio._process(1.0)
+	var boss_vol := player.volume_db
+	_gm.set_paused(true)
+	t.assert_true(player.volume_db < boss_vol - 1.0, "Pause ducks boss music volume")
+	_gm.set_paused(false)
+	t.assert_approx(player.volume_db, boss_vol, 0.05, "Resume restores boss music volume")
+
+	# Defeating Rat King transitions boss music out to victory ambient
+	_gm.active_boss.apply_snowball_impact(350.0, Vector3.BACK, 10.0, 30.0, 99801)
+	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.VICTORY_CINEMATIC, "Boss defeat enters VICTORY_CINEMATIC")
+	t.assert_false(audio.is_boss_music_active(), "Boss defeat clears boss music active flag")
+
+	# Defeat mid-boss stops boss music cleanly
+	_gm.restart_game(false)
+	_gm.skip_tutorial()
+	_gm.start_boss_intro()
+	_gm.cinematics.finish_boss_intro()
+	t.assert_true(audio.is_boss_music_active(), "Boss music active before defeat check")
+	_gm.castle_health.take_damage(100.0)
+	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.DEFEAT, "Entered DEFEAT during boss")
+	t.assert_false(player.playing, "Defeat stops boss battle music")
+	t.assert_false(audio.is_boss_music_active(), "Defeat clears boss music active flag")
 
 	# Defeat mid-wave stops battle music cleanly
 	_gm.restart_game(false)
