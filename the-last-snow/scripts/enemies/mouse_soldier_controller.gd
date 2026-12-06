@@ -12,7 +12,9 @@ enum EnemyState {
 	IDLE,
 	MOVE,
 	HIT_STUN,
+	ATTACK_WALL,
 	ATTACK_CASTLE,
+	RETREATING,
 	DEFEATED,
 }
 
@@ -22,22 +24,28 @@ const VisualPolish := preload("res://scripts/visuals/visual_polish_helper.gd")
 
 signal hit_taken(enemy: Node3D, damage: float, remaining_hp: float)
 signal defeated(enemy: Node3D)
+signal attacked_wall(enemy: Node3D, wall: Node3D, damage: float)
 signal attacked_castle(enemy: Node3D, damage: float)
 
 @export_group("Stats")
-@export var max_hp: float = 15.0
-@export var base_speed: float = 1.65
+@export var max_hp: float = 30.0
+@export var base_speed: float = 2.4
 @export var castle_attack_damage: float = 5.0
+@export var wall_attack_damage: float = 8.0
+@export var wall_damage_multiplier: float = 1.0
+@export var prefer_wall_gaps: bool = false
 @export var attack_interval: float = 1.5
 @export var hit_radius: float = 0.58
 @export var hit_height: float = 1.38
 @export var gravity: float = 24.0
 @export var rotation_speed: float = 10.0
 
+var enemy_type: StringName = &"soldier"
 var state: EnemyState = EnemyState.MOVE
-var current_hp: float = 15.0
+var current_hp: float = 30.0
 var is_tutorial_mouse: bool = false
 var is_cinematic_mouse: bool = false
+var is_boss_reinforcement: bool = false
 var current_speed_multiplier: float = 1.0
 
 var _waypoints: PackedVector3Array = PackedVector3Array()
@@ -60,6 +68,14 @@ var _defeat_timer: float = 0.0
 var _idle_bob_time: float = 0.0
 var _seen_projectile_ids: Dictionary = {}
 var _gameplay_active_check: Callable = Callable()
+var _target_wall: SnowWall = null
+var _stuck_check_timer: float = 0.0
+var _stuck_anchor_pos: Vector3 = Vector3.ZERO
+var _stuck_strikes: int = 0
+var _detour_timer: float = 0.0
+var _detour_side: float = 1.0
+var _retreat_timer: float = 0.0
+var _retreat_dir: Vector3 = Vector3.BACK
 
 
 func _ready() -> void:
@@ -94,10 +110,17 @@ func setup(
 	_hit_recoil_timer = 0.0
 	_attack_timer = 0.35
 	_defeat_timer = 0.0
+	_target_wall = null
+	_stuck_check_timer = 0.0
+	_stuck_strikes = 0
+	_detour_timer = 0.0
+	_detour_side = 1.0
+	_retreat_timer = 0.0
 	state = EnemyState.MOVE
 
 	if not _waypoints.is_empty():
 		var start_p := Vector3(_waypoints[0].x, 0.0, _waypoints[0].z)
+		_stuck_anchor_pos = start_p
 		if is_inside_tree():
 			global_position = start_p
 		else:
@@ -109,6 +132,23 @@ func setup(
 				_snap_visual_facing()
 
 	_play_run_anim()
+
+
+## Advances _waypoint_index past any early waypoints that lie farther from the
+## castle than world_pos (prevents backtracking when placed mid-route).
+func advance_waypoint_for_position(world_pos: Vector3) -> void:
+	if _waypoints.size() <= 1:
+		return
+	var castle_pos: Vector3 = _castle_health.get("castle_position") if (_castle_health != null and is_instance_valid(_castle_health)) else _waypoints[_waypoints.size() - 1]
+	var cur_d := Vector2(world_pos.x - castle_pos.x, world_pos.z - castle_pos.z).length()
+	var best_idx := _waypoints.size() - 1
+	for i in range(1, _waypoints.size()):
+		var wp := _waypoints[i]
+		var wp_d := Vector2(wp.x - castle_pos.x, wp.z - castle_pos.z).length()
+		if wp_d < cur_d - 0.15:
+			best_idx = i
+			break
+	_waypoint_index = best_idx
 
 
 func setup_cinematic(spawn_pos: Vector3, face_dir: Vector3) -> void:
@@ -198,7 +238,7 @@ func apply_snowball_impact(
 	_snow_mass: float,
 	projectile_id: int
 ) -> bool:
-	if state == EnemyState.DEFEATED or is_cinematic_mouse:
+	if state == EnemyState.DEFEATED or state == EnemyState.RETREATING or is_cinematic_mouse:
 		return false
 	if _seen_projectile_ids.has(projectile_id):
 		return false
@@ -223,12 +263,34 @@ func apply_snowball_impact(
 	return true
 
 
+## Authoritative defeat path invoked by Golden Gift — Christmas Miracle.
+## Triggers normal hit_taken, _enter_defeated(), death animation, collision cleanup,
+## and WaveManager/GameManager defeat notifications exactly once.
+func defeat_by_christmas_miracle(origin_pos: Vector3 = Vector3.ZERO) -> bool:
+	if state == EnemyState.DEFEATED or state == EnemyState.RETREATING or is_cinematic_mouse:
+		return false
+	var cur_pos := global_position if is_inside_tree() else position
+	var away := Vector3(cur_pos.x - origin_pos.x, 0.0, cur_pos.z - origin_pos.z)
+	if away.length_squared() > 0.001:
+		_knockback_velocity = away.normalized() * 6.5
+	var lethal_dmg := maxf(1.0, current_hp)
+	current_hp = 0.0
+	_hit_recoil_timer = 0.28
+	hit_taken.emit(self, lethal_dmg, 0.0)
+	_enter_defeated()
+	return true
+
+
 func _physics_process(delta: float) -> void:
 	if is_cinematic_mouse:
 		return
 
 	if state == EnemyState.DEFEATED:
 		_step_defeat_animation(delta)
+		return
+
+	if state == EnemyState.RETREATING:
+		_step_retreat(delta)
 		return
 
 	if _gameplay_active_check.is_valid() and not bool(_gameplay_active_check.call()):
@@ -269,6 +331,8 @@ func step_ai(delta: float) -> void:
 			_idle_bob_time += delta
 			if _visual_root != null:
 				_visual_root.position.y = sin(_idle_bob_time * 3.0) * 0.025
+		EnemyState.ATTACK_WALL:
+			_step_attack_wall(delta)
 		EnemyState.ATTACK_CASTLE:
 			_step_attack_castle(delta)
 		EnemyState.MOVE:
@@ -283,6 +347,8 @@ func step_ai(delta: float) -> void:
 
 	if is_inside_tree():
 		move_and_slide()
+		if state == EnemyState.MOVE:
+			_check_wall_slide_collision()
 		var pad := 0.45
 		global_position.x = clampf(global_position.x, _arena_bounds.position.x + pad, _arena_bounds.end.x - pad)
 		global_position.z = clampf(global_position.z, _arena_bounds.position.y + pad, _arena_bounds.end.y - pad)
@@ -296,12 +362,13 @@ func step_ai(delta: float) -> void:
 func _compute_move_velocity(delta: float) -> Vector3:
 	var cur_pos := global_position if is_inside_tree() else position
 
-	# Check if reached castle attack perimeter
+	# Check if reached castle attack perimeter (only when no intact snow wall blocks LOS!)
 	if _castle_health != null and is_instance_valid(_castle_health):
 		var castle_pos: Vector3 = _castle_health.get("castle_position")
 		var castle_r: float = float(_castle_health.get("attack_radius"))
 		var dist_castle := Vector2(cur_pos.x - castle_pos.x, cur_pos.z - castle_pos.z).length()
-		if dist_castle <= castle_r + hit_radius:
+		var blocking_to_castle := _find_blocking_castle_wall(cur_pos, castle_pos)
+		if dist_castle <= castle_r + hit_radius and blocking_to_castle == null:
 			state = EnemyState.ATTACK_CASTLE
 			_attack_timer = 0.25
 			var to_castle := Vector3(castle_pos.x - cur_pos.x, 0.0, castle_pos.z - cur_pos.z)
@@ -323,6 +390,52 @@ func _compute_move_velocity(delta: float) -> Vector3:
 		return Vector3.ZERO
 
 	var move_dir := to_target / dist
+
+	# Stuck detection & recovery (recalculates route, engages nearby blocking wall, or detours)
+	if _detour_timer > 0.0:
+		_detour_timer = maxf(0.0, _detour_timer - delta)
+		var lateral := Vector3(-move_dir.z * _detour_side, 0.0, move_dir.x * _detour_side)
+		move_dir = (move_dir * 0.45 + lateral * 0.85).normalized()
+
+	_stuck_check_timer += delta
+	if _stuck_check_timer >= 0.75:
+		_stuck_check_timer = 0.0
+		var moved_xz := Vector2(cur_pos.x - _stuck_anchor_pos.x, cur_pos.z - _stuck_anchor_pos.z).length()
+		_stuck_anchor_pos = cur_pos
+		if moved_xz < 0.16:
+			_stuck_strikes += 1
+			var fallback_wall := _find_any_adjacent_intact_wall(cur_pos, hit_radius + 1.15)
+			if fallback_wall != null:
+				_stuck_strikes = 0
+				_enter_attack_wall(fallback_wall, cur_pos)
+				return Vector3.ZERO
+			_detour_side = -_detour_side
+			_detour_timer = 1.15
+			if _stuck_strikes >= 2 and _waypoint_index < _waypoints.size() - 1:
+				_waypoint_index += 1
+			if _stuck_strikes >= 3 and is_inside_tree():
+				# Gently recover position out of tight obstacle corner while staying inside arena
+				var to_center := Vector3(-cur_pos.x, 0.0, -cur_pos.z)
+				if to_center.length_squared() > 0.01:
+					var recover_dir := (to_center.normalized() + Vector3(-to_center.z, 0.0, to_center.x).normalized() * _detour_side * 0.55).normalized()
+					global_position += recover_dir * 0.45
+					_stuck_anchor_pos = global_position
+				_stuck_strikes = 0
+		elif moved_xz >= 0.28:
+			_stuck_strikes = 0
+
+	# Obstacle-aware snow wall detection:
+	# - Scouts (`prefer_wall_gaps`) steer around intact wall ends through corner gaps.
+	# - Regular soldiers engage intact walls obstructing their route.
+	var near_wall := _find_obstructing_wall_in_range(cur_pos, move_dir, hit_radius + 0.55)
+	if near_wall != null:
+		if prefer_wall_gaps:
+			var detour := _compute_gap_steer_dir(cur_pos, near_wall)
+			if detour.length_squared() > 0.001:
+				move_dir = detour
+		else:
+			_enter_attack_wall(near_wall, cur_pos)
+			return Vector3.ZERO
 	_facing_dir = _facing_dir.slerp(move_dir, clampf(rotation_speed * delta, 0.0, 1.0))
 	_facing_dir.y = 0.0
 	if _facing_dir.length_squared() > 0.001:
@@ -337,10 +450,164 @@ func _compute_move_velocity(delta: float) -> Vector3:
 
 	var effective_speed := base_speed * speed_mult
 	if is_tutorial_mouse:
-		effective_speed *= 0.62
+		effective_speed *= 0.58
 
-	_play_run_anim(clampf(effective_speed / 1.65, 0.45, 1.55))
+	_play_run_anim(clampf(effective_speed / 2.2, 0.45, 1.55))
 	return move_dir * effective_speed
+
+
+func _step_attack_wall(delta: float) -> void:
+	if _target_wall == null or not is_instance_valid(_target_wall) or not _target_wall.is_intact():
+		_target_wall = null
+		state = EnemyState.MOVE
+		_play_run_anim()
+		return
+
+	var cur_pos := global_position if is_inside_tree() else position
+	var surf_dist := _target_wall.get_distance_to_surface_xz(cur_pos)
+	if surf_dist > hit_radius + 0.95:
+		_target_wall = null
+		state = EnemyState.MOVE
+		_play_run_anim()
+		return
+
+	var closest := _target_wall.get_closest_point_xz(cur_pos)
+	var to_wall := Vector3(closest.x - cur_pos.x, 0.0, closest.z - cur_pos.z)
+	if to_wall.length_squared() > 0.001:
+		_facing_dir = to_wall.normalized()
+		_smooth_visual_facing(delta)
+
+	_attack_timer -= delta
+	if _attack_timer <= 0.0:
+		_attack_timer = attack_interval
+		_play_attack_anim()
+		if not is_tutorial_mouse:
+			var dmg := wall_attack_damage * maxf(0.1, wall_damage_multiplier)
+			_target_wall.take_damage(dmg)
+			attacked_wall.emit(self, _target_wall, dmg)
+			if not is_instance_valid(_target_wall) or not _target_wall.is_intact():
+				_target_wall = null
+				state = EnemyState.MOVE
+				_play_run_anim()
+
+
+func _enter_attack_wall(wall: SnowWall, cur_pos: Vector3) -> void:
+	_target_wall = wall
+	state = EnemyState.ATTACK_WALL
+	_attack_timer = 0.25
+	var closest := wall.get_closest_point_xz(cur_pos)
+	var to_wall := Vector3(closest.x - cur_pos.x, 0.0, closest.z - cur_pos.z)
+	if to_wall.length_squared() > 0.001:
+		_facing_dir = to_wall.normalized()
+
+
+func _check_wall_slide_collision() -> void:
+	if prefer_wall_gaps:
+		return
+	for i in range(get_slide_collision_count()):
+		var col := get_slide_collision(i)
+		if col == null:
+			continue
+		var collider := col.get_collider()
+		if collider is SnowWall:
+			var w := collider as SnowWall
+			if w.is_intact():
+				_enter_attack_wall(w, global_position)
+				return
+
+
+func _find_blocking_castle_wall(from_pos: Vector3, to_pos: Vector3) -> SnowWall:
+	if not is_inside_tree():
+		return null
+	for node in get_tree().get_nodes_in_group(&"castle_snow_walls"):
+		if node is SnowWall:
+			var w := node as SnowWall
+			if w.is_intact() and w.segment_intersects_xz(from_pos, to_pos, 0.12):
+				return w
+	return null
+
+
+func _find_obstructing_wall_in_range(cur_pos: Vector3, move_dir: Vector3, engage_range: float) -> SnowWall:
+	if not is_inside_tree():
+		return null
+	var best_wall: SnowWall = null
+	var best_dist := INF
+	var castle_pos: Vector3 = _castle_health.get("castle_position") if (_castle_health != null and is_instance_valid(_castle_health)) else Vector3.ZERO
+	var cur_castle_d := Vector2(cur_pos.x - castle_pos.x, cur_pos.z - castle_pos.z).length()
+
+	for node in get_tree().get_nodes_in_group(&"castle_snow_walls"):
+		if not (node is SnowWall):
+			continue
+		var w := node as SnowWall
+		if not w.is_intact():
+			continue
+		var surf_d := w.get_distance_to_surface_xz(cur_pos)
+		if surf_d > engage_range:
+			continue
+		var closest := w.get_closest_point_xz(cur_pos)
+		var to_w := Vector3(closest.x - cur_pos.x, 0.0, closest.z - cur_pos.z)
+		var wall_castle_d := Vector2(closest.x - castle_pos.x, closest.z - castle_pos.z).length()
+		# Engage only walls that are ahead on our path toward the castle (never walls behind us)
+		var in_front := to_w.length_squared() < 0.02 or to_w.normalized().dot(move_dir) > 0.25
+		var between_us_and_castle := wall_castle_d <= cur_castle_d + 0.45
+		if in_front and between_us_and_castle and surf_d < best_dist:
+			best_dist = surf_d
+			best_wall = w
+	return best_wall
+
+
+func _compute_gap_steer_dir(cur_pos: Vector3, wall: SnowWall) -> Vector3:
+	var lp := wall.to_local_xz(cur_pos)
+	var side := 1.0 if lp.x >= 0.0 else -1.0
+	var local_tangent := Vector3(side, 0.0, 0.0)
+	var world_tangent := (Basis(Vector3.UP, wall.rotation.y) * local_tangent).normalized()
+	return world_tangent
+
+
+func _find_any_adjacent_intact_wall(cur_pos: Vector3, engage_range: float) -> SnowWall:
+	if not is_inside_tree():
+		return null
+	var best: SnowWall = null
+	var best_d := INF
+	for node in get_tree().get_nodes_in_group(&"castle_snow_walls"):
+		if node is SnowWall:
+			var w := node as SnowWall
+			if w.is_intact():
+				var d := w.get_distance_to_surface_xz(cur_pos)
+				if d <= engage_range and d < best_d:
+					best_d = d
+					best = w
+	return best
+
+
+func enter_victory_retreat() -> void:
+	if state == EnemyState.DEFEATED or state == EnemyState.RETREATING:
+		return
+	state = EnemyState.RETREATING
+	_retreat_timer = 0.0
+	remove_from_group(&"mouse_enemies")
+	collision_layer = 0
+	collision_mask = 0
+	var cur_pos := global_position if is_inside_tree() else position
+	var away := Vector3(cur_pos.x, 0.0, cur_pos.z)
+	_retreat_dir = away.normalized() if away.length_squared() > 0.04 else Vector3(0.0, 0.0, 1.0)
+	_facing_dir = _retreat_dir
+	_snap_visual_facing()
+	_play_run_anim(1.45)
+
+
+func _step_retreat(delta: float) -> void:
+	_retreat_timer += delta
+	var move := _retreat_dir * (base_speed * 1.45) * delta
+	if is_inside_tree():
+		global_position += move
+	else:
+		position += move
+	if _visual_root != null and _retreat_timer > 1.4:
+		var fade_t := clampf((_retreat_timer - 1.4) / 0.8, 0.0, 1.0)
+		_visual_root.scale = Vector3.ONE * lerpf(1.0, 0.05, fade_t)
+	if _retreat_timer >= 2.25:
+		queue_free()
 
 
 func _step_attack_castle(delta: float) -> void:
@@ -349,6 +616,10 @@ func _step_attack_castle(delta: float) -> void:
 		return
 	var cur_pos := global_position if is_inside_tree() else position
 	var castle_pos: Vector3 = _castle_health.get("castle_position")
+	var blocking_wall := _find_blocking_castle_wall(cur_pos, castle_pos)
+	if blocking_wall != null:
+		_enter_attack_wall(blocking_wall, cur_pos)
+		return
 	var castle_r: float = float(_castle_health.get("attack_radius"))
 	var dist_castle := Vector2(cur_pos.x - castle_pos.x, cur_pos.z - castle_pos.z).length()
 	# If knocked back away from castle, resume moving toward it

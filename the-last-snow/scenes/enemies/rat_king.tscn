@@ -32,7 +32,7 @@ outer_radius = 1.02
 
 [node name="RatKing" type="CharacterBody3D"]
 collision_layer = 4
-collision_mask = 1
+collision_mask = 9
 script = ExtResource("1_ctrl")
 
 [node name="CollisionShape3D" type="CollisionShape3D" parent="."]
