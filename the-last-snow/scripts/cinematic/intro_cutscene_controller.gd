@@ -7,6 +7,10 @@ extends Node
 ## and Mouse Soldier reveal. Supports instant, idempotent skipping via ESC / finish_intro().
 
 const MouseSoldierScene := preload("res://scenes/enemies/mouse_soldier.tscn")
+const SnowGlobeControllerScript := preload("res://scripts/environment/snow_globe_controller.gd")
+const CastleWallManagerScript := preload("res://scripts/snow/castle_wall_manager.gd")
+const DISPLAY_FONT_FILE := preload("res://fonts/CormorantGaramond.ttf")
+const BODY_FONT_FILE := preload("res://fonts/Manrope.ttf")
 
 signal intro_started()
 signal intro_scene_changed(scene_index: int)
@@ -39,6 +43,8 @@ var _player: NutcrackerController = null
 var _window_snow: WindowSnowSource = null
 var _fireplace_heat: FireplaceHeatController = null
 var _audio: ParlorAudioController = null
+var _snow_globe: SnowGlobeControllerScript = null
+var _castle_walls: CastleWallManagerScript = null
 var _effects_root: Node3D = null
 
 # Cinematic overlay UI
@@ -55,6 +61,8 @@ var _skip_label: Label = null
 # Temporary 3D cinematic FX nodes (cleaned up reliably in finish_intro)
 var _magic_ring: MeshInstance3D = null
 var _magic_ring_mat: StandardMaterial3D = null
+var _castle_magic_ring: MeshInstance3D = null
+var _castle_magic_ring_mat: StandardMaterial3D = null
 var _glass_burst: CPUParticles3D = null
 var _magic_burst: CPUParticles3D = null
 var _cinematic_mouse: Node3D = null
@@ -87,7 +95,9 @@ func configure(
 	player: NutcrackerController,
 	window_snow: WindowSnowSource,
 	fireplace_heat: FireplaceHeatController,
-	audio: ParlorAudioController
+	audio: ParlorAudioController,
+	snow_globe: SnowGlobeControllerScript = null,
+	castle_walls: CastleWallManagerScript = null
 ) -> void:
 	_parlor = parlor
 	_snow_grid = snow_grid
@@ -95,6 +105,8 @@ func configure(
 	_window_snow = window_snow
 	_fireplace_heat = fireplace_heat
 	_audio = audio
+	_snow_globe = snow_globe
+	_castle_walls = castle_walls
 	_effects_root = parlor.get_node_or_null("Effects") as Node3D if parlor != null else null
 	_rng.seed = 24122026
 
@@ -110,6 +122,28 @@ func configure(
 
 	_build_overlay_ui()
 	_build_cinematic_vfx()
+	Loc.add_listener(_on_locale_changed)
+
+
+func _exit_tree() -> void:
+	Loc.remove_listener(_on_locale_changed)
+
+
+func _on_locale_changed(_locale: StringName) -> void:
+	apply_localization()
+
+
+func apply_localization() -> void:
+	if _date_main_label != null:
+		_date_main_label.text = Loc.t(&"intro_date_main")
+	if _date_sub_label != null:
+		_date_sub_label.text = Loc.t(&"intro_date_sub")
+	if _game_title_top != null:
+		_game_title_top.text = Loc.t(&"intro_title_top")
+	if _game_title_bottom != null:
+		_game_title_bottom.text = Loc.t(&"intro_title_bottom")
+	if _skip_label != null:
+		_skip_label.text = Loc.t(&"cinematic_skip_esc")
 
 
 func start_intro() -> void:
@@ -133,6 +167,10 @@ func start_intro() -> void:
 		_window_snow.reset_state()
 	if _fireplace_heat != null:
 		_fireplace_heat.reset_state()
+	if _snow_globe != null:
+		_snow_globe.reset_state()
+	if _castle_walls != null:
+		_castle_walls.reset_to_pre_cinematic()
 	if _player != null:
 		_player.set_first_person_mode(false)
 		_player.set_controls_enabled(false)
@@ -141,7 +179,10 @@ func start_intro() -> void:
 
 	if _magic_ring != null:
 		_magic_ring.visible = false
+	if _castle_magic_ring != null:
+		_castle_magic_ring.visible = false
 	if _canvas_layer != null:
+		apply_localization()
 		_canvas_layer.visible = true
 	if _fade_rect != null:
 		_fade_rect.color = Color(0.0, 0.0, 0.0, 1.0)
@@ -155,7 +196,7 @@ func start_intro() -> void:
 		_skip_label.visible = true
 
 	if _audio != null:
-		_audio.start_music(true)
+		_audio.start_cutscene_music()
 		_audio.start_winter_wind(0.55)
 
 	intro_started.emit()
@@ -222,15 +263,19 @@ func _process(delta: float) -> void:
 func finish_intro(was_skipped: bool = false) -> void:
 	if has_finished:
 		return
+	var was_playing := is_playing
 	has_finished = true
 	is_playing = false
 	_shake_intensity = 0.0
 
-	# Preserve the emerged scout mouse position so gameplay spawns him right where he stood!
-	if _scout_mouse_revealed:
+	# Always hand off the private scout mouse when finishing or skipping an active intro cutscene
+	# (uses his exact Scene 7/8 position if revealed, or his Hole_A reveal spot if skipped early).
+	if _scout_mouse_revealed or was_playing:
 		has_scout_mouse_handoff = true
 		if _cinematic_mouse != null and is_instance_valid(_cinematic_mouse):
 			scout_mouse_handoff_pos = Vector3(_cinematic_mouse.global_position.x, 0.0, _cinematic_mouse.global_position.z)
+		else:
+			scout_mouse_handoff_pos = Vector3(-12.85, 0.0, -11.35)
 	else:
 		has_scout_mouse_handoff = false
 
@@ -238,6 +283,8 @@ func finish_intro(was_skipped: bool = false) -> void:
 
 	if _magic_ring != null:
 		_magic_ring.visible = false
+	if _castle_magic_ring != null:
+		_castle_magic_ring.visible = false
 	if _canvas_layer != null:
 		_canvas_layer.visible = false
 	if _date_title_box != null:
@@ -268,15 +315,21 @@ func finish_intro(was_skipped: bool = false) -> void:
 			_parlor.catapult_stone.visible = true
 			_parlor.catapult_stone.global_position = Vector3(_globe_origin.x + 1.15, 0.26, _globe_origin.z - 0.95)
 
-	# 2. Idempotent initial gameplay snow (never duplicates already-spread snow)
+	# 2. Idempotent initial gameplay snow (~85-90% playable floor, never duplicates)
 	if _snow_grid != null:
 		_snow_grid.generate_initial_snow()
 
-	# 3. Active window snow replenishment & fireplace melting
+	# 2b. Idempotent four magical castle snow wall segments (100 HP, collision active, no duplicates)
+	if _castle_walls != null:
+		_castle_walls.finalize_initial_walls(false)
+
+	# 3. Active window snow replenishment, fireplace melting, and renewable 30s snow globe timer
 	if _window_snow != null:
 		_window_snow.set_window_snow_enabled(true, true)
 	if _fireplace_heat != null:
 		_fireplace_heat.set_melting_active(true)
+	if _snow_globe != null:
+		_snow_globe.activate_recharge(false)
 
 	# 4. Nutcracker ready at gameplay spawn facing the Toy Castle in clean idle pose without sword
 	if _player != null:
@@ -285,6 +338,7 @@ func finish_intro(was_skipped: bool = false) -> void:
 
 	# 5. Clean audio handoff (prevent overlapping intro sound effects)
 	if _audio != null:
+		_audio.stop_cutscene_music()
 		if was_skipped:
 			_audio.stop_cinematic_sfx()
 		_audio.start_music(false)
@@ -444,21 +498,40 @@ func _step_scene4_snow_globe(_delta: float) -> void:
 
 
 func _step_scene5_magic_snow(_delta: float) -> void:
-	# 00:17 - 00:23: Magical wave expands REAL gameplay snow from SnowGlobe_Magic_Origin,
-	# illuminating Christmas tree lights & castle windows as the magic reaches them.
+	# 00:17 - 00:23: Magical wave expands REAL gameplay snow (~85-90% playable floor)
+	# from SnowGlobe_Magic_Origin, sends protective magic to the mechanical castle so
+	# four defensive snow walls rise from the floor, and illuminates tree & castle lights.
 	var t := clampf((current_time - T_SCENE5_SNOW) / (T_SCENE6_AWAKEN - T_SCENE5_SNOW), 0.0, 1.0)
-	var wave_r := lerpf(4.8, 35.0, smoothstep(0.0, 1.0, t))
+	var wave_r := lerpf(4.8, 38.5, smoothstep(0.0, 1.0, t))
+
+	if _fire_once(&"snow_wave_sfx") and _audio != null:
+		_audio.play_sfx(&"snow_wave", 1.0, 0.5)
 
 	if _snow_grid != null:
-		_snow_grid.expand_magical_snow_wave(_globe_origin, wave_r, 3.0)
+		_snow_grid.expand_magical_snow_wave(_globe_origin, wave_r, 3.4)
 
 	_update_magic_ring(wave_r, clampf(0.75 * (1.0 - t * 0.85), 0.0, 0.85))
 
+	# Defensive snow wall formation synchronized with magical energy reaching the castle
+	# (~18.1s -> 20.4s, duration ~2.3s inside the existing Scene 5 window).
+	var wall_t := clampf((t - 0.18) / 0.38, 0.0, 1.0)
+	if wall_t > 0.0:
+		if _fire_once(&"castle_walls_form_start") and _audio != null:
+			_audio.play_sfx(&"wall_form", 1.0, 0.5)
+		if _castle_walls != null:
+			_castle_walls.set_formation_progress(wall_t)
+		_update_castle_magic_ring(
+			lerpf(2.2, 6.0, smoothstep(0.0, 1.0, wall_t)),
+			sin(wall_t * PI) * 0.72
+		)
+	elif _castle_magic_ring != null:
+		_castle_magic_ring.visible = false
+
 	if _parlor != null:
-		# Illuminate Christmas tree as wave passes (~radius 7 -> 14)
+		# Illuminate Christmas tree as wave passes (~radius 6 -> 14)
 		var tree_t := clampf((wave_r - 6.0) / 8.0, 0.0, 1.0)
 		_parlor.set_tree_lights_intensity(tree_t)
-		# Illuminate Toy Castle windows as wave passes (~radius 11 -> 19)
+		# Illuminate Toy Castle windows as wave passes (~radius 10.5 -> 19)
 		var castle_t := clampf((wave_r - 10.5) / 8.5, 0.0, 1.0)
 		_parlor.set_castle_lights_intensity(castle_t)
 		# Settle snow globe glow & smoothly transition ambient fill into final gameplay lighting
@@ -472,8 +545,9 @@ func _step_scene5_magic_snow(_delta: float) -> void:
 			_parlor.set_fireplace_heat_level(0.0)
 
 	# High sweeping overview inside the parlor watching the magical snow carpet the floor
-	var cam_pos := Vector3(-12.0, 5.3, 10.6).lerp(Vector3(-6.4, 5.65, 11.2), smoothstep(0.0, 1.0, t))
-	var look_pos := Vector3(-3.5, 0.8, 3.5).lerp(Vector3(1.5, 1.0, -1.5), smoothstep(0.0, 1.0, t))
+	# and the four defensive snow walls rise around the mechanical castle
+	var cam_pos := Vector3(-11.8, 5.4, 10.6).lerp(Vector3(-5.8, 5.85, 10.8), smoothstep(0.0, 1.0, t))
+	var look_pos := Vector3(-3.2, 0.85, 3.2).lerp(Vector3(0.4, 1.05, -0.4), smoothstep(0.0, 1.0, t))
 	_set_intro_cam(cam_pos, look_pos)
 
 
@@ -481,9 +555,13 @@ func _step_scene6_awakening(_delta: float) -> void:
 	# 00:23 - 00:29: Close-up on the updated Nutcracker awakening to life
 	if _magic_ring != null:
 		_magic_ring.visible = false
+	if _castle_magic_ring != null:
+		_castle_magic_ring.visible = false
 	if _fire_once(&"start_awakening"):
 		if _snow_grid != null:
 			_snow_grid.generate_initial_snow()
+		if _castle_walls != null:
+			_castle_walls.finalize_initial_walls(false)
 		if _player != null:
 			_player.start_awakening_sequence()
 		if _magic_burst != null:
@@ -544,7 +622,7 @@ func _step_scene7_mouse_army(_delta: float) -> void:
 	_set_intro_cam(cam_pos, Vector3(-12.9, 0.92, -11.4))
 
 
-func _step_scene8_gameplay_transition(_delta: float) -> void:
+func _step_scene8_gameplay_transition(delta: float) -> void:
 	# 00:34 - 00:38.5: Smoothly glide into gameplay perspective and show game title
 	var t := clampf((current_time - T_SCENE8_TRANSITION) / (T_FINISH - T_SCENE8_TRANSITION), 0.0, 1.0)
 
@@ -554,13 +632,19 @@ func _step_scene8_gameplay_transition(_delta: float) -> void:
 		if _player != null:
 			_player.place_at(_player_spawn_pos, Vector3(0.0, 0.0, -1.0))
 
-	# Keep the scout mouse visible on RouteA holding his battle stance during the camera glide
+	# Keep the scout mouse visible on RouteA lowering his sword and beginning his march toward the castle
 	if _cinematic_mouse != null and is_instance_valid(_cinematic_mouse):
 		var lower_t := clampf(1.0 - t * 1.4, 0.0, 1.0)
 		if lower_t > 0.05 and _cinematic_mouse.has_method("set_cinematic_sword_rally"):
 			_cinematic_mouse.call("set_cinematic_sword_rally", lower_t, 0.0)
-		elif _cinematic_mouse.has_method("set_cinematic_march"):
-			_cinematic_mouse.call("set_cinematic_march", 0.72)
+		else:
+			if _cinematic_mouse.has_method("set_cinematic_march"):
+				_cinematic_mouse.call("set_cinematic_march", 0.72)
+			var march_target := Vector3(-9.2, 0.0, -7.6)
+			var cur_pos := Vector3(_cinematic_mouse.global_position.x, 0.0, _cinematic_mouse.global_position.z)
+			var next_pos := cur_pos.move_toward(march_target, 1.1 * delta)
+			_cinematic_mouse.global_position = next_pos
+			scout_mouse_handoff_pos = next_pos
 
 	if _parlor != null:
 		var from_pos := Vector3(-3.2, 3.0, 7.6)
@@ -652,6 +736,16 @@ func _update_magic_ring(radius: float, alpha: float) -> void:
 	_magic_ring_mat.emission_energy_multiplier = 2.6 * clampf(alpha, 0.0, 1.0)
 
 
+func _update_castle_magic_ring(radius: float, alpha: float) -> void:
+	if _castle_magic_ring == null or _castle_magic_ring_mat == null:
+		return
+	_castle_magic_ring.visible = alpha > 0.01
+	_castle_magic_ring.global_position = Vector3(0.0, 0.24, 0.0)
+	_castle_magic_ring.scale = Vector3(radius, 1.0, radius)
+	_castle_magic_ring_mat.albedo_color = Color(0.55, 0.90, 1.0, clampf(alpha, 0.0, 1.0))
+	_castle_magic_ring_mat.emission_energy_multiplier = 2.2 * clampf(alpha, 0.0, 1.0)
+
+
 func _spawn_cinematic_mouse_reveal() -> void:
 	var host: Node = _effects_root if _effects_root != null else _parlor
 	if host == null:
@@ -721,6 +815,27 @@ func _build_cinematic_vfx() -> void:
 		_magic_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		host.add_child(_magic_ring)
 
+	if _castle_magic_ring == null:
+		var c_torus := TorusMesh.new()
+		c_torus.inner_radius = 0.94
+		c_torus.outer_radius = 1.0
+		c_torus.rings = 32
+		c_torus.ring_segments = 6
+		_castle_magic_ring_mat = StandardMaterial3D.new()
+		_castle_magic_ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_castle_magic_ring_mat.albedo_color = Color(0.55, 0.90, 1.0, 0.65)
+		_castle_magic_ring_mat.emission_enabled = true
+		_castle_magic_ring_mat.emission = Color(0.42, 0.84, 1.0, 1.0)
+		_castle_magic_ring_mat.emission_energy_multiplier = 1.65
+		c_torus.material = _castle_magic_ring_mat
+
+		_castle_magic_ring = MeshInstance3D.new()
+		_castle_magic_ring.name = "CastleWallMagicRing"
+		_castle_magic_ring.mesh = c_torus
+		_castle_magic_ring.visible = false
+		_castle_magic_ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		host.add_child(_castle_magic_ring)
+
 	if _glass_burst == null:
 		var shard := PrismMesh.new()
 		shard.size = Vector3(0.18, 0.24, 0.05)
@@ -787,8 +902,8 @@ func _build_overlay_ui() -> void:
 	_canvas_layer.visible = false
 	add_child(_canvas_layer)
 
-	var serif_font := SystemFont.new()
-	serif_font.font_names = PackedStringArray(["Georgia", "Times New Roman", "Cambria", "serif"])
+	var serif_font := Loc.make_font_variation(DISPLAY_FONT_FILE, 650, true)
+	var sans_font := Loc.make_font_variation(BODY_FONT_FILE, 560, false)
 
 	# Fullscreen black fade rect
 	_fade_rect = ColorRect.new()
@@ -811,7 +926,7 @@ func _build_overlay_ui() -> void:
 	date_center.add_child(_date_title_box)
 
 	_date_main_label = Label.new()
-	_date_main_label.text = "24 декабря"
+	_date_main_label.text = Loc.t(&"intro_date_main")
 	_date_main_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_date_main_label.add_theme_font_override("font", serif_font)
 	_date_main_label.add_theme_font_size_override("font_size", 52)
@@ -819,7 +934,7 @@ func _build_overlay_ui() -> void:
 	_date_title_box.add_child(_date_main_label)
 
 	_date_sub_label = Label.new()
-	_date_sub_label.text = "Канун Рождества"
+	_date_sub_label.text = Loc.t(&"intro_date_sub")
 	_date_sub_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_date_sub_label.add_theme_font_override("font", serif_font)
 	_date_sub_label.add_theme_font_size_override("font_size", 28)
@@ -840,7 +955,7 @@ func _build_overlay_ui() -> void:
 	title_center.add_child(_game_title_box)
 
 	_game_title_top = Label.new()
-	_game_title_top.text = "NUTCRACKER"
+	_game_title_top.text = Loc.t(&"intro_title_top")
 	_game_title_top.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_game_title_top.add_theme_font_override("font", serif_font)
 	_game_title_top.add_theme_font_size_override("font_size", 64)
@@ -851,7 +966,7 @@ func _build_overlay_ui() -> void:
 	_game_title_box.add_child(_game_title_top)
 
 	_game_title_bottom = Label.new()
-	_game_title_bottom.text = "THE LAST SNOW"
+	_game_title_bottom.text = Loc.t(&"intro_title_bottom")
 	_game_title_bottom.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_game_title_bottom.add_theme_font_override("font", serif_font)
 	_game_title_bottom.add_theme_font_size_override("font_size", 32)
@@ -863,13 +978,14 @@ func _build_overlay_ui() -> void:
 
 	# Unobtrusive skip hint (bottom-right)
 	_skip_label = Label.new()
-	_skip_label.text = "ESC — Пропустить"
+	_skip_label.text = Loc.t(&"cinematic_skip_esc")
 	_skip_label.set_anchors_preset(Control.PRESET_BOTTOM_RIGHT)
-	_skip_label.offset_left = -260.0
+	_skip_label.offset_left = -320.0
 	_skip_label.offset_top = -48.0
 	_skip_label.offset_right = -24.0
 	_skip_label.offset_bottom = -18.0
 	_skip_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_skip_label.add_theme_font_override("font", sans_font)
 	_skip_label.add_theme_font_size_override("font_size", 16)
 	_skip_label.add_theme_color_override("font_color", Color(0.92, 0.88, 0.78, 0.78))
 	_skip_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
