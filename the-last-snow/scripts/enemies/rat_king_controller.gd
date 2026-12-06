@@ -29,6 +29,18 @@ enum BossPhase {
 	PHASE_3_THE_LAST_CROWN = 3,
 }
 
+enum TargetMode {
+	PLAYER,
+	SIEGE,
+}
+
+enum StrikeTarget {
+	NONE,
+	WALL,
+	CASTLE,
+	PLAYER,
+}
+
 const ANIM_WALK := &"Walk"
 const ANIM_RAM := &"Ram"
 const ANIM_SLASH := &"SwordSlash"
@@ -44,15 +56,17 @@ signal summon_requested(count: int)
 signal royal_command_requested(soldiers: int, archers: int)
 signal attacked_wall(boss: Node3D, wall: Node3D, damage: float)
 signal attacked_castle(boss: Node3D, damage: float)
+signal aggro_changed(new_mode: int, target: Node)
+signal player_stunned(boss: Node3D, player: Node3D, duration: float)
 signal defeated(boss: Node3D)
 
 @export_group("Boss Stats")
-@export var max_hp: float = 300.0
+@export var max_hp: float = 220.0
 @export var walk_speed: float = 2.15
 @export var ram_speed: float = 7.2
-@export var castle_attack_damage: float = 12.0
-@export var wall_attack_damage: float = 34.0
-@export var ram_wall_damage: float = 55.0
+@export var castle_attack_damage: float = 10.0
+@export var wall_attack_damage: float = 30.0
+@export var ram_wall_damage: float = 48.0
 @export var attack_interval: float = 1.65
 @export var strike_windup_duration: float = 0.45
 @export var ram_trigger_distance: float = 8.0
@@ -61,8 +75,8 @@ signal defeated(boss: Node3D)
 @export var charge_recovery_duration: float = 1.75
 @export var royal_command_cooldown_sec: float = 17.0
 @export var royal_command_cast_duration: float = 1.25
-@export var max_simultaneous_reinforcements: int = 4
-@export var max_total_phase2_reinforcements: int = 9
+@export var max_simultaneous_reinforcements: int = 3
+@export var max_total_phase2_reinforcements: int = 5
 @export var stun_snowball_mass_threshold: float = 24.0
 @export var hits_to_stun: int = 3
 @export var stun_duration: float = 2.6
@@ -73,10 +87,18 @@ signal defeated(boss: Node3D)
 @export var rotation_speed: float = 7.5
 @export var auto_free_on_defeat: bool = false
 
+@export_group("Nutcracker Aggro & Stun")
+@export var player_stun_duration: float = 3.0
+@export var player_attack_range: float = 2.35
+@export var player_strike_hit_range: float = 2.95
+@export var player_chase_speed_multiplier: float = 1.65
+@export var player_ram_min_distance: float = 3.8
+
 var enemy_type: StringName = &"boss"
 var state: BossState = BossState.INTRO_ROAR
 var current_phase: BossPhase = BossPhase.PHASE_1_ROYAL_ASSAULT
-var current_hp: float = 300.0
+var target_mode: TargetMode = TargetMode.PLAYER
+var current_hp: float = 220.0
 var remaining_crowns: int = 7
 var total_reinforcements_summoned: int = 0
 
@@ -84,6 +106,7 @@ var _waypoints: PackedVector3Array = PackedVector3Array()
 var _waypoint_index: int = 0
 var _snow_grid: Node = null
 var _castle_health: Node = null
+var _player: Node3D = null
 var _arena_bounds: Rect2 = Rect2(-16.5, -13.5, 33.0, 27.0)
 var _gameplay_active_check: Callable = Callable()
 var _living_reinforcements_check: Callable = Callable()
@@ -113,7 +136,8 @@ var _seen_projectile_ids: Dictionary = {}
 var _hits_since_stun: int = 0
 var _stun_immunity_timer: float = 0.0
 var _target_wall: SnowWall = null
-var _pending_strike_is_castle: bool = false
+var _pending_strike_target: StrikeTarget = StrikeTarget.NONE
+var _ram_target_is_player: bool = false
 var _emitted_crown_losses: Dictionary = {}
 
 # Stuck recovery tracking
@@ -146,12 +170,14 @@ func setup(
 	bounds: Rect2 = Rect2(-16.5, -13.5, 33.0, 27.0),
 	gameplay_active_cb: Callable = Callable(),
 	living_reinforcements_cb: Callable = Callable(),
-	start_in_cinematic_intro: bool = false
+	start_in_cinematic_intro: bool = false,
+	player: Node3D = null
 ) -> void:
 	_waypoints = waypoints.duplicate()
 	_waypoint_index = 1 if _waypoints.size() > 1 else 0
 	_snow_grid = snow_grid
 	_castle_health = castle_health
+	_player = player
 	_arena_bounds = bounds
 	_gameplay_active_check = gameplay_active_cb
 	_living_reinforcements_check = living_reinforcements_cb
@@ -159,6 +185,7 @@ func setup(
 	current_hp = max_hp
 	remaining_crowns = 7
 	current_phase = BossPhase.PHASE_1_ROYAL_ASSAULT
+	target_mode = TargetMode.PLAYER if _has_valid_unstunned_player() else TargetMode.SIEGE
 	total_reinforcements_summoned = 0
 	_emitted_crown_losses.clear()
 	_seen_projectile_ids.clear()
@@ -171,7 +198,8 @@ func setup(
 	_hits_since_stun = 0
 	_stun_immunity_timer = 0.0
 	_target_wall = null
-	_pending_strike_is_castle = false
+	_pending_strike_target = StrikeTarget.NONE
+	_ram_target_is_player = false
 	_stuck_check_timer = 0.0
 	_stuck_strikes = 0
 	_detour_timer = 0.0
@@ -202,9 +230,32 @@ func start_battle_after_intro() -> void:
 	if state == BossState.DEFEATED:
 		return
 	_stuck_anchor_pos = global_position if is_inside_tree() else position
-	_ram_cooldown = 3.2
+	_ram_cooldown = 1.8
 	_attack_timer = 0.45
+	_target_wall = null
+	_pending_strike_target = StrikeTarget.NONE
+	_ram_target_is_player = false
+	target_mode = TargetMode.PLAYER if _has_valid_unstunned_player() else TargetMode.SIEGE
+	if target_mode == TargetMode.PLAYER:
+		_face_player_instant()
+	aggro_changed.emit(int(target_mode), _player if target_mode == TargetMode.PLAYER else _castle_health)
 	_enter_state(BossState.APPROACH, 0.0)
+
+
+func set_player_target(player: Node3D) -> void:
+	_player = player
+	if _has_valid_unstunned_player():
+		_set_target_mode(TargetMode.PLAYER, false)
+	else:
+		_set_target_mode(TargetMode.SIEGE, false)
+
+
+func get_target_mode() -> TargetMode:
+	return target_mode
+
+
+func is_targeting_player() -> bool:
+	return target_mode == TargetMode.PLAYER
 
 
 func play_intro_march(speed_sc: float = 0.85) -> void:
@@ -291,12 +342,37 @@ func apply_snowball_impact(
 	_update_phase_for_hp()
 
 	# Stagger buildup with anti-stunlock immunity window
+	var entered_stun := false
 	if state != BossState.STUNNED and _stun_immunity_timer <= 0.0:
 		_hits_since_stun += 1
 		if snow_mass >= stun_snowball_mass_threshold or _hits_since_stun >= hits_to_stun:
 			_hits_since_stun = 0
 			_enter_state(BossState.STUNNED, stun_duration)
 			stunned.emit(stun_duration)
+			entered_stun = true
+
+	# Snowball aggro: while sieging walls/castle, once the Nutcracker's 3s stun has ended,
+	# hitting the Rat King with snow pulls his aggro back onto the Nutcracker.
+	if target_mode != TargetMode.PLAYER and _has_valid_unstunned_player():
+		_set_target_mode(TargetMode.PLAYER, true)
+		_face_player_instant()
+		if not entered_stun:
+			var should_interrupt := (
+				state in [
+					BossState.APPROACH,
+					BossState.ATTACK_WALL,
+					BossState.ATTACK_CASTLE,
+					BossState.WINDUP,
+					BossState.RAM_CHARGE,
+				]
+				or (state == BossState.STRIKE_WINDUP and _pending_strike_target != StrikeTarget.PLAYER)
+			)
+			if should_interrupt:
+				_target_wall = null
+				_pending_strike_target = StrikeTarget.NONE
+				_ram_target_is_player = false
+				_attack_timer = 0.25
+				_enter_state(BossState.APPROACH, 0.0)
 
 	return true
 
@@ -421,19 +497,29 @@ func step_ai(delta: float) -> void:
 		BossState.CHARGE_RECOVERY:
 			_state_timer -= delta
 			if _state_timer <= 0.0:
-				if _target_wall != null and is_instance_valid(_target_wall) and _target_wall.is_intact():
+				if target_mode == TargetMode.PLAYER and _has_valid_unstunned_player():
+					_target_wall = null
+					_enter_state(BossState.APPROACH, 0.0)
+				elif _target_wall != null and is_instance_valid(_target_wall) and _target_wall.is_intact():
 					_enter_state(BossState.ATTACK_WALL, 0.0)
 				else:
 					_target_wall = null
 					_enter_state(BossState.APPROACH, 0.0)
 		BossState.ROYAL_COMMAND_CAST:
-			_face_castle(delta)
+			if target_mode == TargetMode.PLAYER and _has_valid_unstunned_player():
+				_face_player(delta)
+			else:
+				_face_castle(delta)
 			_state_timer -= delta
 			if _state_timer <= 0.0:
 				_execute_royal_command()
 				_enter_state(BossState.APPROACH, 0.0)
 		BossState.WINDUP:
-			_face_castle(delta)
+			if _ram_target_is_player and _has_valid_unstunned_player():
+				_face_player(delta)
+			else:
+				_ram_target_is_player = false
+				_face_castle(delta)
 			_state_timer -= delta
 			if _state_timer <= 0.0:
 				_ram_distance_left = 7.4
@@ -509,6 +595,93 @@ func _step_approach(delta: float) -> Vector3:
 		_enter_state(BossState.ROYAL_COMMAND_CAST, royal_command_cast_duration)
 		return Vector3.ZERO
 
+	if target_mode == TargetMode.PLAYER:
+		if not _has_valid_unstunned_player():
+			_set_target_mode(TargetMode.SIEGE, true)
+		else:
+			return _step_approach_player(cur_pos, delta)
+
+	return _step_approach_siege(cur_pos, delta)
+
+
+func _step_approach_player(cur_pos: Vector3, delta: float) -> Vector3:
+	var player_pos := _player.global_position if _player.is_inside_tree() else _player.position
+	var to_player := Vector3(player_pos.x - cur_pos.x, 0.0, player_pos.z - cur_pos.z)
+	var dist_player := to_player.length()
+	var blocking_wall := _find_blocking_castle_wall(cur_pos, player_pos)
+
+	if dist_player <= player_attack_range and blocking_wall == null:
+		_pending_strike_target = StrikeTarget.PLAYER
+		_enter_state(BossState.STRIKE_WINDUP, strike_windup_duration)
+		return Vector3.ZERO
+
+	if dist_player <= 0.05:
+		return Vector3.ZERO
+
+	var direct_dir := to_player / dist_player
+	var immediate_wall := _find_near_intact_wall(cur_pos, direct_dir, hit_radius + 0.55)
+	var castle_pos := _get_castle_position()
+	var blocked_by_castle := _segment_near_castle_core(cur_pos, player_pos, castle_pos, 3.05)
+
+	# Only launch a player-targeted ram charge when the lane to the Nutcracker is completely clear
+	if (
+		dist_player <= ram_trigger_distance
+		and dist_player >= player_ram_min_distance
+		and blocking_wall == null
+		and immediate_wall == null
+		and not blocked_by_castle
+		and _ram_cooldown <= 0.0
+	):
+		_ram_cooldown = get_effective_ram_cooldown()
+		_ram_target_is_player = true
+		_enter_state(BossState.WINDUP, charge_windup_duration)
+		roar_triggered.emit()
+		return Vector3.ZERO
+
+	# Strictly pursue Nutcracker: steer cleanly around snow walls and the castle without attacking them
+	var move_dir := _compute_player_chase_direction(cur_pos, player_pos, blocking_wall, immediate_wall, blocked_by_castle)
+
+	# Stuck detection & recovery while pursuing Nutcracker (never switches to breaking walls)
+	if _detour_timer > 0.0:
+		_detour_timer = maxf(0.0, _detour_timer - delta)
+		var lateral := Vector3(-move_dir.z * _detour_side, 0.0, move_dir.x * _detour_side)
+		move_dir = (move_dir * 0.45 + lateral * 0.85).normalized()
+
+	_stuck_check_timer += delta
+	if _stuck_check_timer >= 0.75:
+		_stuck_check_timer = 0.0
+		var moved_xz := Vector2(cur_pos.x - _stuck_anchor_pos.x, cur_pos.z - _stuck_anchor_pos.z).length()
+		_stuck_anchor_pos = cur_pos
+		if moved_xz < 0.16:
+			_stuck_strikes += 1
+			_detour_side = -_detour_side
+			_detour_timer = 1.0
+			if _stuck_strikes >= 3 and is_inside_tree():
+				var away_center := Vector3(cur_pos.x - castle_pos.x, 0.0, cur_pos.z - castle_pos.z)
+				if away_center.length_squared() > 0.01:
+					global_position += away_center.normalized() * 0.55
+					_stuck_anchor_pos = global_position
+				_stuck_strikes = 0
+		elif moved_xz >= 0.25:
+			_stuck_strikes = 0
+
+	_facing_dir = _facing_dir.slerp(move_dir, clampf(rotation_speed * delta, 0.0, 1.0))
+	_facing_dir.y = 0.0
+	if _facing_dir.length_squared() > 0.001:
+		_facing_dir = _facing_dir.normalized()
+	_smooth_visual_facing(delta)
+
+	var speed_mult := 1.0
+	if _snow_grid != null and is_instance_valid(_snow_grid) and _snow_grid.has_method("get_surface_speed_multiplier"):
+		var raw_mult := float(_snow_grid.call("get_surface_speed_multiplier", cur_pos))
+		speed_mult = lerpf(1.0, raw_mult, 0.50)
+
+	var eff_speed := get_effective_walk_speed() * player_chase_speed_multiplier * speed_mult
+	_play_anim(ANIM_WALK, 0.14, clampf(eff_speed / 1.9, 0.70, 1.95))
+	return move_dir * eff_speed
+
+
+func _step_approach_siege(cur_pos: Vector3, delta: float) -> Vector3:
 	if _castle_health != null and is_instance_valid(_castle_health):
 		var castle_pos: Vector3 = _castle_health.get("castle_position")
 		var castle_r: float = float(_castle_health.get("attack_radius"))
@@ -520,6 +693,7 @@ func _step_approach(delta: float) -> Vector3:
 			return Vector3.ZERO
 		if dist_castle <= ram_trigger_distance and dist_castle > castle_r + hit_radius + 1.7 and _ram_cooldown <= 0.0:
 			_ram_cooldown = get_effective_ram_cooldown()
+			_ram_target_is_player = false
 			_enter_state(BossState.WINDUP, charge_windup_duration)
 			roar_triggered.emit()
 			return Vector3.ZERO
@@ -600,14 +774,28 @@ func _step_ram_charge(delta: float) -> Vector3:
 	var step_dist := spd * delta
 	_ram_distance_left -= step_dist
 
-	# Ramming into an intact defensive snow wall deals siege damage and triggers recovery window
+	# Ramming into the Nutcracker while hunting him stuns him for 3s and immediately switches to wall/castle siege
+	if _ram_target_is_player and _has_valid_unstunned_player():
+		var player_pos := _player.global_position if _player.is_inside_tree() else _player.position
+		var to_p := Vector3(player_pos.x - cur_pos.x, 0.0, player_pos.z - cur_pos.z)
+		if to_p.length() <= hit_radius + 0.78 and (to_p.length_squared() < 0.25 or to_p.normalized().dot(_charge_dir) > -0.2):
+			_play_anim(ANIM_SLASH, 0.06, 1.15)
+			_ram_target_is_player = false
+			if _apply_player_stun_and_switch_to_siege():
+				return Vector3.ZERO
+
+	# Ramming into an intact defensive snow wall: only deals wall damage in SIEGE mode (after Nutcracker is stunned)
 	var hit_wall := _find_near_intact_wall(cur_pos, _charge_dir, hit_radius + 0.45)
 	if hit_wall != null:
-		hit_wall.take_damage(ram_wall_damage)
-		attacked_wall.emit(self, hit_wall, ram_wall_damage)
+		if target_mode == TargetMode.SIEGE:
+			hit_wall.take_damage(ram_wall_damage)
+			attacked_wall.emit(self, hit_wall, ram_wall_damage)
+			_target_wall = hit_wall if (is_instance_valid(hit_wall) and hit_wall.is_intact()) else null
+		else:
+			_target_wall = null
 		_play_anim(ANIM_SLASH, 0.06, 1.15)
 		_attack_timer = get_effective_attack_interval()
-		_target_wall = hit_wall if (is_instance_valid(hit_wall) and hit_wall.is_intact()) else null
+		_ram_target_is_player = false
 		_enter_state(BossState.CHARGE_RECOVERY, charge_recovery_duration)
 		return Vector3.ZERO
 
@@ -616,16 +804,19 @@ func _step_ram_charge(delta: float) -> Vector3:
 		var castle_r: float = float(_castle_health.get("attack_radius"))
 		var dist_castle := Vector2(cur_pos.x - castle_pos.x, cur_pos.z - castle_pos.z).length()
 		if dist_castle <= castle_r + hit_radius + 0.25 and _find_blocking_castle_wall(cur_pos, castle_pos) == null:
-			var charge_dmg := castle_attack_damage * 1.35
-			_castle_health.call("take_damage", charge_dmg)
-			attacked_castle.emit(self, charge_dmg)
+			if target_mode == TargetMode.SIEGE:
+				var charge_dmg := castle_attack_damage * 1.35
+				_castle_health.call("take_damage", charge_dmg)
+				attacked_castle.emit(self, charge_dmg)
 			_play_anim(ANIM_SLASH, 0.06, 1.15)
 			_attack_timer = get_effective_attack_interval()
+			_ram_target_is_player = false
 			_target_wall = null
 			_enter_state(BossState.CHARGE_RECOVERY, charge_recovery_duration * 0.85)
 			return Vector3.ZERO
 
 	if _ram_distance_left <= 0.0:
+		_ram_target_is_player = false
 		_target_wall = null
 		_enter_state(BossState.CHARGE_RECOVERY, charge_recovery_duration * 0.75)
 		return Vector3.ZERO
@@ -634,7 +825,10 @@ func _step_ram_charge(delta: float) -> Vector3:
 
 
 func _step_strike_windup(delta: float) -> void:
-	if _pending_strike_is_castle:
+	if _pending_strike_target == StrikeTarget.PLAYER:
+		if _has_valid_unstunned_player():
+			_face_player(delta)
+	elif _pending_strike_target == StrikeTarget.CASTLE:
 		_face_castle(delta)
 	elif _target_wall != null and is_instance_valid(_target_wall) and _target_wall.is_intact():
 		var cur_pos := global_position if is_inside_tree() else position
@@ -649,7 +843,22 @@ func _step_strike_windup(delta: float) -> void:
 		return
 
 	# Resolve Royal Strike impact cleanly once
-	if _pending_strike_is_castle:
+	if _pending_strike_target == StrikeTarget.PLAYER:
+		_pending_strike_target = StrikeTarget.NONE
+		if _has_valid_unstunned_player():
+			var cur_pos := global_position if is_inside_tree() else position
+			var player_pos := _player.global_position if _player.is_inside_tree() else _player.position
+			var dist_p := Vector2(player_pos.x - cur_pos.x, player_pos.z - cur_pos.z).length()
+			if dist_p <= player_strike_hit_range and _find_blocking_castle_wall(cur_pos, player_pos) == null:
+				if _apply_player_stun_and_switch_to_siege():
+					return
+			_attack_timer = 0.35
+			_enter_state(BossState.APPROACH, 0.0)
+		else:
+			_set_target_mode(TargetMode.SIEGE, true)
+			_enter_state(BossState.APPROACH, 0.0)
+	elif _pending_strike_target == StrikeTarget.CASTLE:
+		_pending_strike_target = StrikeTarget.NONE
 		if _castle_health != null and is_instance_valid(_castle_health):
 			var cur_pos := global_position if is_inside_tree() else position
 			var castle_pos: Vector3 = _castle_health.get("castle_position")
@@ -659,6 +868,7 @@ func _step_strike_windup(delta: float) -> void:
 		_attack_timer = maxf(0.45, get_effective_attack_interval() - strike_windup_duration)
 		_enter_state(BossState.ATTACK_CASTLE, 0.0)
 	else:
+		_pending_strike_target = StrikeTarget.NONE
 		if _target_wall != null and is_instance_valid(_target_wall) and _target_wall.is_intact():
 			_target_wall.take_damage(wall_attack_damage)
 			attacked_wall.emit(self, _target_wall, wall_attack_damage)
@@ -671,6 +881,10 @@ func _step_strike_windup(delta: float) -> void:
 
 
 func _step_attack_wall(delta: float) -> void:
+	if target_mode == TargetMode.PLAYER and _has_valid_unstunned_player():
+		_target_wall = null
+		_enter_state(BossState.APPROACH, 0.0)
+		return
 	if _can_trigger_royal_command():
 		roar_triggered.emit()
 		_enter_state(BossState.ROYAL_COMMAND_CAST, royal_command_cast_duration)
@@ -692,11 +906,14 @@ func _step_attack_wall(delta: float) -> void:
 
 	_attack_timer -= delta
 	if _attack_timer <= 0.0:
-		_pending_strike_is_castle = false
+		_pending_strike_target = StrikeTarget.WALL
 		_enter_state(BossState.STRIKE_WINDUP, strike_windup_duration)
 
 
 func _step_attack_castle(delta: float) -> void:
+	if target_mode == TargetMode.PLAYER and _has_valid_unstunned_player():
+		_enter_state(BossState.APPROACH, 0.0)
+		return
 	if _can_trigger_royal_command():
 		roar_triggered.emit()
 		_enter_state(BossState.ROYAL_COMMAND_CAST, royal_command_cast_duration)
@@ -719,7 +936,7 @@ func _step_attack_castle(delta: float) -> void:
 	_face_castle(delta)
 	_attack_timer -= delta
 	if _attack_timer <= 0.0:
-		_pending_strike_is_castle = true
+		_pending_strike_target = StrikeTarget.CASTLE
 		_enter_state(BossState.STRIKE_WINDUP, strike_windup_duration)
 
 
@@ -935,6 +1152,175 @@ func _face_castle(delta: float) -> void:
 	if d.length_squared() > 0.001:
 		_facing_dir = _facing_dir.slerp(d.normalized(), clampf(rotation_speed * delta, 0.0, 1.0)).normalized()
 		_smooth_visual_facing(delta)
+
+
+func _has_valid_player() -> bool:
+	return _player != null and is_instance_valid(_player)
+
+
+func _is_player_stunned() -> bool:
+	if not _has_valid_player():
+		return false
+	if _player.has_method("is_stunned"):
+		return bool(_player.call("is_stunned"))
+	return false
+
+
+func _has_valid_unstunned_player() -> bool:
+	return _has_valid_player() and not _is_player_stunned()
+
+
+func _set_target_mode(next_mode: TargetMode, emit_signal: bool = true) -> void:
+	if target_mode == next_mode:
+		return
+	target_mode = next_mode
+	if next_mode == TargetMode.SIEGE:
+		_waypoint_index = _waypoints.size()
+	else:
+		_target_wall = null
+	if emit_signal:
+		aggro_changed.emit(int(target_mode), _player if target_mode == TargetMode.PLAYER else _castle_health)
+
+
+func _apply_player_stun_and_switch_to_siege() -> bool:
+	if not _has_valid_unstunned_player():
+		_set_target_mode(TargetMode.SIEGE, true)
+		return false
+	var cur_pos := global_position if is_inside_tree() else position
+	var stunned_ok := false
+	if _player.has_method("apply_boss_stun"):
+		stunned_ok = bool(_player.call("apply_boss_stun", player_stun_duration, cur_pos))
+	if stunned_ok:
+		player_stunned.emit(self, _player, player_stun_duration)
+		_set_target_mode(TargetMode.SIEGE, true)
+		_target_wall = null
+		_pending_strike_target = StrikeTarget.NONE
+		_ram_target_is_player = false
+		_attack_timer = 0.35
+		_stuck_anchor_pos = cur_pos
+		_stuck_strikes = 0
+		_enter_state(BossState.APPROACH, 0.0)
+		return true
+	return false
+
+
+func _face_player(delta: float) -> void:
+	if not _has_valid_player():
+		return
+	var cur_pos := global_position if is_inside_tree() else position
+	var player_pos := _player.global_position if _player.is_inside_tree() else _player.position
+	var d := Vector3(player_pos.x - cur_pos.x, 0.0, player_pos.z - cur_pos.z)
+	if d.length_squared() > 0.001:
+		_facing_dir = _facing_dir.slerp(d.normalized(), clampf(rotation_speed * delta, 0.0, 1.0)).normalized()
+		_smooth_visual_facing(delta)
+
+
+func _face_player_instant() -> void:
+	if not _has_valid_player():
+		return
+	var cur_pos := global_position if is_inside_tree() else position
+	var player_pos := _player.global_position if _player.is_inside_tree() else _player.position
+	var d := Vector3(player_pos.x - cur_pos.x, 0.0, player_pos.z - cur_pos.z)
+	if d.length_squared() > 0.001:
+		_facing_dir = d.normalized()
+		_snap_visual_facing()
+
+
+func _get_castle_position() -> Vector3:
+	if _castle_health != null and is_instance_valid(_castle_health):
+		var cp: Variant = _castle_health.get("castle_position")
+		if cp is Vector3:
+			return Vector3((cp as Vector3).x, 0.0, (cp as Vector3).z)
+	return Vector3.ZERO
+
+
+func _segment_near_castle_core(a: Vector3, b: Vector3, castle_pos: Vector3, clearance_radius: float) -> bool:
+	var a2 := Vector2(a.x, a.z)
+	var b2 := Vector2(b.x, b.z)
+	var c2 := Vector2(castle_pos.x, castle_pos.z)
+	var ab := b2 - a2
+	var ab_len_sq := ab.length_squared()
+	var t := 0.0
+	if ab_len_sq > 0.0001:
+		t = clampf((c2 - a2).dot(ab) / ab_len_sq, 0.0, 1.0)
+	var closest := a2 + ab * t
+	return closest.distance_to(c2) < clearance_radius
+
+
+func _compute_player_chase_direction(
+	cur_pos: Vector3,
+	player_pos: Vector3,
+	blocking_wall: SnowWall,
+	immediate_wall: SnowWall,
+	blocked_by_castle: bool
+) -> Vector3:
+	var to_player := Vector3(player_pos.x - cur_pos.x, 0.0, player_pos.z - cur_pos.z)
+	var direct_dir := to_player.normalized() if to_player.length_squared() > 0.0001 else Vector3.FORWARD
+
+	if blocking_wall == null and immediate_wall == null and not blocked_by_castle:
+		return direct_dir
+
+	var castle_pos := _get_castle_position()
+	var boss_rel := Vector2(cur_pos.x - castle_pos.x, cur_pos.z - castle_pos.z)
+	var player_rel := Vector2(player_pos.x - castle_pos.x, player_pos.z - castle_pos.z)
+	var boss_r := boss_rel.length()
+	var player_r := player_rel.length()
+
+	# Four open diagonal corners between the 4 castle snow walls (2.6m wide openings)
+	var corners: Array[Vector3] = [
+		castle_pos + Vector3(3.95, 0.0, 3.95),
+		castle_pos + Vector3(-3.95, 0.0, 3.95),
+		castle_pos + Vector3(3.95, 0.0, -3.95),
+		castle_pos + Vector3(-3.95, 0.0, -3.95),
+	]
+
+	# If player is hiding inside the castle perimeter, navigate around/through the nearest open corner
+	if player_r < 5.15:
+		var best_corner: Vector3 = corners[0]
+		var best_score := INF
+		for c in corners:
+			var score := Vector2(c.x - player_pos.x, c.z - player_pos.z).length() + 0.35 * Vector2(c.x - cur_pos.x, c.z - cur_pos.z).length()
+			if score < best_score:
+				best_score = score
+				best_corner = c
+		var to_corner := Vector3(best_corner.x - cur_pos.x, 0.0, best_corner.z - cur_pos.z)
+		if to_corner.length() > 0.75 and _find_blocking_castle_wall(cur_pos, best_corner) == null and not _segment_near_castle_core(cur_pos, best_corner, castle_pos, 2.75):
+			return to_corner.normalized()
+		# Otherwise orbit outside walls toward that corner first
+		var a_boss := atan2(boss_rel.y, boss_rel.x)
+		var a_corner := atan2(best_corner.z - castle_pos.z, best_corner.x - castle_pos.x)
+		var d_ang := wrapf(a_corner - a_boss, -PI, PI)
+		var next_ang := a_boss + (1.0 if d_ang >= 0.0 else -1.0) * minf(absf(d_ang), 0.72)
+		var orbit_pt := castle_pos + Vector3(cos(next_ang), 0.0, sin(next_ang)) * 6.35
+		var to_orb := Vector3(orbit_pt.x - cur_pos.x, 0.0, orbit_pt.z - cur_pos.z)
+		if to_orb.length_squared() > 0.001:
+			return to_orb.normalized()
+
+	# If boss is inside perimeter while player is outside, exit via the nearest open diagonal corner
+	if boss_r < 5.0 and player_r >= 5.15:
+		var exit_corner: Vector3 = corners[0]
+		var exit_score := INF
+		for c in corners:
+			var sc := Vector2(c.x - cur_pos.x, c.z - cur_pos.z).length() + 0.5 * Vector2(c.x - player_pos.x, c.z - player_pos.z).length()
+			if sc < exit_score:
+				exit_score = sc
+				exit_corner = c
+		var to_exit := Vector3(exit_corner.x - cur_pos.x, 0.0, exit_corner.z - cur_pos.z)
+		if to_exit.length_squared() > 0.01:
+			return to_exit.normalized()
+
+	# Both outside: smoothly orbit outside the snow wall ring along the shorter arc toward Nutcracker
+	var a_b := atan2(boss_rel.y, boss_rel.x)
+	var a_p := atan2(player_rel.y, player_rel.x)
+	var delta_a := wrapf(a_p - a_b, -PI, PI)
+	var dir_sign := 1.0 if delta_a >= 0.0 else -1.0
+	var target_a := a_b + dir_sign * minf(absf(delta_a), 0.72)
+	var orbit_r := maxf(6.35, minf(boss_r, 7.2))
+	var steer_pt := castle_pos + Vector3(cos(target_a), 0.0, sin(target_a)) * orbit_r
+	var to_steer := Vector3(steer_pt.x - cur_pos.x, 0.0, steer_pt.z - cur_pos.z)
+	if to_steer.length_squared() > 0.001:
+		return to_steer.normalized()
+	return direct_dir
 
 
 func _get_current_target() -> Vector3:

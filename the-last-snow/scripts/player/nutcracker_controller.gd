@@ -20,6 +20,8 @@ signal snowball_launched(projectile: Node3D, launched_snow: float)
 signal snowball_feedback(message_key: StringName)
 signal viewmodel_audio_cue(cue_name: StringName)
 signal repair_wall_requested()
+signal stun_started(duration: float)
+signal stun_ended()
 
 @export_group("Movement")
 @export var base_move_speed: float = 5.2
@@ -27,6 +29,7 @@ signal repair_wall_requested()
 @export var deceleration: float = 20.0
 @export var rotation_speed: float = 12.0
 @export var gravity: float = 24.0
+@export var boss_stun_knockback: float = 5.2
 
 @export_group("Aiming")
 @export var aim_preview_length: float = 7.5
@@ -76,6 +79,7 @@ var _snowball: ParlorSnowballController = null
 var _buff_controller: PlayerBuffControllerScript = null
 var _winter_rush_particles: CPUParticles3D = null
 var _winter_rush_active: bool = false
+var _stun_halo: Node3D = null
 
 var _oneshot_active: bool = false
 var _frozen_toy_mode: bool = false
@@ -84,6 +88,10 @@ var _awakening_time: float = 0.0
 var _awakening_start_pos: Vector3 = Vector3.ZERO
 var _awakening_forward: Vector3 = Vector3.FORWARD
 var _hit_flash_timer: float = 0.0
+var _stun_timer: float = 0.0
+var _stun_duration_total: float = 0.0
+var _stun_elapsed: float = 0.0
+var _stun_knockback_velocity: Vector3 = Vector3.ZERO
 var _last_reported_snow: float = -1.0
 
 
@@ -339,6 +347,128 @@ func play_hit_reaction() -> void:
 	_hit_flash_timer = 0.28
 
 
+func is_stunned() -> bool:
+	return _stun_timer > 0.0
+
+
+func get_stun_time_remaining() -> float:
+	return maxf(0.0, _stun_timer)
+
+
+func get_stun_duration() -> float:
+	return maxf(0.0, _stun_duration_total)
+
+
+## Stuns the Nutcracker for `duration` seconds (e.g. 3.0s from Rat King strike/charge).
+## Cannot kill or damage the Nutcracker — strictly immobilizes and suspends combat actions
+## until the stun timer expires.
+func apply_boss_stun(duration: float = 3.0, source_pos: Vector3 = Vector3.INF) -> bool:
+	if _frozen_toy_mode or _awakening_active or not controls_enabled:
+		return false
+	if is_stunned():
+		return false
+	var clamped_dur := maxf(0.1, duration)
+	_stun_timer = clamped_dur
+	_stun_duration_total = clamped_dur
+	_stun_elapsed = 0.0
+	is_aiming = false
+	_scoop_hold_timer = 0.0
+	set_aim_indicator_visible(false)
+	velocity.x = 0.0
+	velocity.z = 0.0
+
+	if source_pos.is_finite():
+		var cur_pos := global_position if is_inside_tree() else position
+		var away := Vector3(cur_pos.x - source_pos.x, 0.0, cur_pos.z - source_pos.z)
+		if away.length_squared() > 0.001:
+			_stun_knockback_velocity = away.normalized() * boss_stun_knockback
+		else:
+			_stun_knockback_velocity = Vector3.BACK * (boss_stun_knockback * 0.6)
+	else:
+		_stun_knockback_velocity = Vector3.ZERO
+
+	play_hit_reaction()
+	if _stun_halo != null:
+		_stun_halo.visible = not is_first_person
+	if _anim_player != null and _anim_player.has_animation(&"idle"):
+		_play_anim(&"idle", 0.08)
+	stun_started.emit(clamped_dur)
+	return true
+
+
+func clear_stun(emit_end_signal: bool = false) -> void:
+	var was_stunned := _stun_timer > 0.0
+	_stun_timer = 0.0
+	_stun_duration_total = 0.0
+	_stun_elapsed = 0.0
+	_stun_knockback_velocity = Vector3.ZERO
+	if _stun_halo != null:
+		_stun_halo.visible = false
+	if _visual_root != null:
+		_visual_root.rotation.z = 0.0
+	if _head_pivot != null:
+		_head_pivot.rotation.z = 0.0
+	if was_stunned and emit_end_signal:
+		stun_ended.emit()
+
+
+## Deterministic stun step used by _physics_process and headless tests.
+func step_stun(delta: float) -> void:
+	if delta <= 0.0 or _stun_timer <= 0.0:
+		return
+	_stun_elapsed += delta
+	_stun_timer = maxf(0.0, _stun_timer - delta)
+	is_aiming = false
+	_scoop_hold_timer = 0.0
+	set_aim_indicator_visible(false)
+
+	var frac_rem := clampf(_stun_timer / maxf(0.1, _stun_duration_total), 0.0, 1.0)
+	var wobble := sin(_stun_elapsed * 9.0) * 0.045 * frac_rem
+	if is_first_person:
+		if _head_pivot != null:
+			_head_pivot.rotation = Vector3(_fp_pitch, _fp_yaw, wobble)
+		if _fp_camera != null:
+			_fp_camera.fov = lerpf(_fp_camera.fov, fp_fov_normal, clampf(delta * 9.0, 0.0, 1.0))
+	else:
+		if _visual_root != null:
+			_visual_root.rotation.z = wobble * 2.6
+	if _stun_halo != null:
+		_stun_halo.visible = not is_first_person
+		_stun_halo.rotation.y += delta * 3.4
+
+	if _stun_knockback_velocity.length_squared() > 0.01:
+		velocity.x = _stun_knockback_velocity.x
+		velocity.z = _stun_knockback_velocity.z
+		_stun_knockback_velocity = _stun_knockback_velocity.move_toward(Vector3.ZERO, 18.0 * delta)
+	else:
+		velocity.x = lerpf(velocity.x, 0.0, clampf(deceleration * delta, 0.0, 1.0))
+		velocity.z = lerpf(velocity.z, 0.0, clampf(deceleration * delta, 0.0, 1.0))
+
+	if is_inside_tree():
+		if is_on_floor():
+			velocity.y = -0.25
+		else:
+			velocity.y -= gravity * delta
+		move_and_slide()
+		var pad := 0.55
+		global_position.x = clampf(global_position.x, _arena_bounds.position.x + pad, _arena_bounds.end.x - pad)
+		global_position.z = clampf(global_position.z, _arena_bounds.position.y + pad, _arena_bounds.end.y - pad)
+		if global_position.y < 0.0:
+			global_position.y = 0.0
+
+	if _stun_timer <= 0.0:
+		_stun_duration_total = 0.0
+		_stun_elapsed = 0.0
+		_stun_knockback_velocity = Vector3.ZERO
+		if _stun_halo != null:
+			_stun_halo.visible = false
+		if _visual_root != null:
+			_visual_root.rotation.z = 0.0
+		if _head_pivot != null:
+			_head_pivot.rotation = Vector3(_fp_pitch, _fp_yaw, 0.0)
+		stun_ended.emit()
+
+
 func place_at(world_pos: Vector3, face_dir: Vector3 = Vector3.FORWARD) -> void:
 	var flat_pos := Vector3(world_pos.x, 0.0, world_pos.z)
 	if is_inside_tree():
@@ -361,6 +491,7 @@ func reset_for_gameplay(spawn_pos: Vector3, face_dir: Vector3 = Vector3(0.0, 0.0
 	is_aiming = false
 	_hit_flash_timer = 0.0
 	_scoop_hold_timer = 0.0
+	clear_stun(false)
 	_clear_skeleton_overrides()
 	_winter_rush_active = false
 	if _winter_rush_particles != null:
@@ -395,6 +526,13 @@ func _physics_process(delta: float) -> void:
 		if not is_on_floor():
 			velocity.y -= gravity * delta
 			move_and_slide()
+		_update_grounding_visuals()
+		return
+
+	if is_stunned():
+		step_stun(delta)
+		if is_first_person:
+			_step_fp_hands(0.0, delta)
 		_update_grounding_visuals()
 		return
 
@@ -492,6 +630,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			get_viewport().set_input_as_handled()
 		return
 
+	if is_stunned():
+		return
+
 	if event.is_action_pressed(&"snowball_toggle"):
 		_scoop_hold_timer = 0.0
 		try_toggle_snowball(false)
@@ -530,7 +671,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 
 func try_toggle_snowball(silent_when_full: bool = false) -> bool:
-	if _snowball == null:
+	if _snowball == null or is_stunned():
 		return false
 	var prev_count := get_snowball_count()
 	var ok := _snowball.pickup_snowball(global_position, facing_direction, silent_when_full)
@@ -544,7 +685,7 @@ func try_toggle_snowball(silent_when_full: bool = false) -> bool:
 
 
 func try_launch_snowball(direction_override: Vector3 = Vector3.ZERO) -> SnowballProjectile:
-	if _snowball == null or not _snowball.can_launch():
+	if _snowball == null or is_stunned() or not _snowball.can_launch():
 		return null
 
 	var spawn_pos := _compute_throw_spawn_position()
@@ -844,6 +985,37 @@ func _build_grounding_visuals() -> void:
 		_winter_rush_particles.position = Vector3(0.0, 0.16, 0.0)
 		_winter_rush_particles.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		add_child(_winter_rush_particles)
+	if _stun_halo == null:
+		_stun_halo = Node3D.new()
+		_stun_halo.name = "NutcrackerStunHalo"
+		_stun_halo.position = Vector3(0.0, 1.82, 0.0)
+		_stun_halo.visible = false
+		var halo_mat := StandardMaterial3D.new()
+		halo_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		halo_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		halo_mat.albedo_color = Color(1.0, 0.86, 0.28, 0.92)
+		var ring_mesh := TorusMesh.new()
+		ring_mesh.inner_radius = 0.28
+		ring_mesh.outer_radius = 0.36
+		ring_mesh.rings = 18
+		ring_mesh.ring_segments = 6
+		ring_mesh.material = halo_mat
+		var ring_inst := MeshInstance3D.new()
+		ring_inst.mesh = ring_mesh
+		ring_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_stun_halo.add_child(ring_inst)
+		for i in range(3):
+			var angle := float(i) * TAU / 3.0
+			var star_mesh := SphereMesh.new()
+			star_mesh.radius = 0.065
+			star_mesh.height = 0.13
+			star_mesh.material = halo_mat
+			var star := MeshInstance3D.new()
+			star.mesh = star_mesh
+			star.position = Vector3(cos(angle) * 0.34, 0.04, sin(angle) * 0.34)
+			star.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			_stun_halo.add_child(star)
+		add_child(_stun_halo)
 
 
 func _update_grounding_visuals() -> void:
@@ -861,6 +1033,8 @@ func _update_grounding_visuals() -> void:
 		_hero_fill_light.visible = gameplay_vis
 	if _contact_shadow != null:
 		_contact_shadow.visible = not is_first_person
+	if _stun_halo != null:
+		_stun_halo.visible = is_stunned() and not is_first_person
 	if _winter_rush_particles != null:
 		var rush_vis := _winter_rush_active and controls_enabled and not _frozen_toy_mode and not _awakening_active
 		var moving := Vector2(velocity.x, velocity.z).length() > 0.35
