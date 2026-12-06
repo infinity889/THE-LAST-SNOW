@@ -18,24 +18,24 @@ enum GiftRarity {
 
 @export_group("Identity")
 @export var gift_type: GiftType = GiftType.BLUE_WINTER_RUSH
-@export var id: StringName = &"winter_rush"
-@export var display_name_en: String = "Winter Rush"
-@export var display_name_ru: String = "Зимний рывок"
-@export var display_name_kk: String = "Қысқы серпіліс"
-@export var banner_title_ru: String = "ЗИМНИЙ РЫВОК"
-@export var banner_title_en: String = "WINTER RUSH"
-@export var banner_title_kk: String = "ҚЫСҚЫ СЕРПІЛІС"
-@export var effect_summary_ru: String = "+50% скорости"
-@export var effect_summary_en: String = "+50% Movement Speed"
-@export var effect_summary_kk: String = "+50% жылдамдық"
+@export var id: StringName = &"ice_rink"
+@export var display_name_en: String = "Ice Rink"
+@export var display_name_ru: String = "Ледяной каток"
+@export var display_name_kk: String = "Мұз айдыны"
+@export var banner_title_ru: String = "ЛЕДЯНОЙ КАТОК"
+@export var banner_title_en: String = "ICE RINK"
+@export var banner_title_kk: String = "МҰЗ АЙДЫНЫ"
+@export var effect_summary_ru: String = "Лёд на карте · мыши падают"
+@export var effect_summary_en: String = "Icy floor · mice slip & fall"
+@export var effect_summary_kk: String = "Едендегі мұз · тышқандар құлайды"
 @export var rarity: GiftRarity = GiftRarity.COMMON
 
 @export_group("Spawn & Balance")
 @export var spawn_weight: float = 65.0
 @export var min_wave: int = 1
 @export var max_spawns_per_run: int = -1
-@export var duration: float = 12.0
-@export var effect_strength: float = 1.5
+@export var duration: float = 5.0
+@export var effect_strength: float = 1.0
 @export var is_instant: bool = false
 
 @export_group("Visual Appearance")
@@ -48,7 +48,7 @@ enum GiftRarity {
 @export var hud_icon_symbol: String = "❄"
 
 @export_group("Audio Cues")
-@export var pickup_sfx: StringName = &"wall_repair"
+@export var pickup_sfx: StringName = &"ice_freeze"
 
 
 func get_rarity_name_ru() -> String:

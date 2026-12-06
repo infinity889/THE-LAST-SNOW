@@ -12,6 +12,7 @@ enum EnemyState {
 	IDLE,
 	MOVE,
 	HIT_STUN,
+	SLIPPING,
 	SHOOT_WALL,
 	SHOOT_CASTLE,
 	RETREATING,
@@ -33,8 +34,8 @@ signal attacked_castle(enemy: Node3D, damage: float)
 @export var max_hp: float = 20.0
 @export var base_speed: float = 2.0
 @export var attack_range: float = 6.5
-@export var castle_attack_damage: float = 6.0
-@export var wall_attack_damage: float = 8.0
+@export var castle_attack_damage: float = 5.5
+@export var wall_attack_damage: float = 7.5
 @export var attack_interval: float = 2.5
 @export var shoot_release_time: float = 0.92
 @export var hit_radius: float = 0.54
@@ -83,6 +84,10 @@ var _detour_timer: float = 0.0
 var _detour_side: float = 1.0
 var _retreat_timer: float = 0.0
 var _retreat_dir: Vector3 = Vector3.BACK
+var _slip_velocity: Vector3 = Vector3.ZERO
+var _slip_elapsed: float = 0.0
+var _slip_fall_sign: float = 1.0
+var _slip_tilt: float = 0.0
 
 
 func _ready() -> void:
@@ -126,6 +131,13 @@ func setup(
 	_detour_timer = 0.0
 	_detour_side = 1.0
 	_retreat_timer = 0.0
+	_slip_velocity = Vector3.ZERO
+	_slip_elapsed = 0.0
+	_slip_tilt = 0.0
+	if _visual_root != null:
+		_visual_root.rotation.x = 0.0
+		_visual_root.rotation.z = 0.0
+		_visual_root.position.y = 0.0
 	state = EnemyState.MOVE
 
 	if not _waypoints.is_empty():
@@ -167,6 +179,46 @@ func get_available_animations() -> PackedStringArray:
 	if _anim_player == null:
 		return PackedStringArray()
 	return _anim_player.get_animation_list()
+
+
+func is_slipped_on_ice() -> bool:
+	return state == EnemyState.SLIPPING
+
+
+func _is_floor_iced() -> bool:
+	if _snow_grid == null or not is_instance_valid(_snow_grid):
+		return false
+	if _snow_grid.has_method("is_map_ice_active"):
+		return bool(_snow_grid.call("is_map_ice_active"))
+	return false
+
+
+func _enter_slipping() -> void:
+	if state == EnemyState.SLIPPING or state == EnemyState.DEFEATED or state == EnemyState.RETREATING:
+		return
+	_cancel_draw()
+	_target_wall = null
+	state = EnemyState.SLIPPING
+	_slip_elapsed = 0.0
+	_slip_fall_sign = 1.0 if (get_instance_id() % 2 == 0) else -1.0
+	var fwd := _facing_dir if _facing_dir.length_squared() > 0.001 else Vector3.FORWARD
+	var side := Vector3(-fwd.z, 0.0, fwd.x) * _slip_fall_sign
+	_slip_velocity = (fwd * 0.85 + side * 0.35).normalized() * 3.6
+	if _anim_player != null and _anim_player.is_playing():
+		_anim_player.pause()
+
+
+func _exit_slipping() -> void:
+	_slip_velocity = Vector3.ZERO
+	_slip_elapsed = 0.0
+	_slip_tilt = 0.0
+	if _visual_root != null:
+		_visual_root.rotation.x = 0.0
+		_visual_root.rotation.z = 0.0
+		_visual_root.position.y = 0.0
+	if state == EnemyState.SLIPPING:
+		state = EnemyState.MOVE
+		_play_run_anim()
 
 
 func apply_snowball_impact(
@@ -244,11 +296,15 @@ func step_ai(delta: float) -> void:
 
 	if _hit_recoil_timer > 0.0:
 		_hit_recoil_timer = maxf(0.0, _hit_recoil_timer - delta)
-		if _visual_root != null:
+		if _visual_root != null and state != EnemyState.SLIPPING:
 			var frac := _hit_recoil_timer / 0.28
 			_visual_root.rotation.x = -0.34 * sin(frac * PI)
 			if _hit_recoil_timer <= 0.0:
 				_visual_root.rotation.x = 0.0
+
+	# Map-wide Ice Rink check: ordinary archers slip, cancel bow draw, and fall while ice is active
+	if state != EnemyState.SLIPPING and state != EnemyState.RETREATING and _is_floor_iced():
+		_enter_slipping()
 
 	var horiz_vel := Vector3.ZERO
 	if _knockback_velocity.length_squared() > 0.01:
@@ -256,6 +312,18 @@ func step_ai(delta: float) -> void:
 		_knockback_velocity = _knockback_velocity.move_toward(Vector3.ZERO, 24.0 * delta)
 
 	match state:
+		EnemyState.SLIPPING:
+			_slip_elapsed += delta
+			_slip_tilt = minf(1.0, _slip_tilt + delta * 5.2)
+			horiz_vel += _slip_velocity
+			_slip_velocity = _slip_velocity.move_toward(Vector3.ZERO, 4.8 * delta)
+			if _visual_root != null:
+				var wiggle := sin(_slip_elapsed * 11.0) * 0.06 * _slip_tilt
+				_visual_root.rotation.z = _slip_fall_sign * (1.38 * _slip_tilt + wiggle)
+				_visual_root.rotation.x = -0.32 * _slip_tilt
+				_visual_root.position.y = lerpf(0.0, 0.16, _slip_tilt)
+			if not _is_floor_iced():
+				_exit_slipping()
 		EnemyState.HIT_STUN:
 			_stun_timer -= delta
 			if _stun_timer <= 0.0:
@@ -556,6 +624,12 @@ func _has_clear_furniture_los(from_pos: Vector3, target_pos: Vector3) -> bool:
 func enter_victory_retreat() -> void:
 	if state == EnemyState.DEFEATED or state == EnemyState.RETREATING:
 		return
+	_slip_velocity = Vector3.ZERO
+	_slip_tilt = 0.0
+	if _visual_root != null:
+		_visual_root.rotation.x = 0.0
+		_visual_root.rotation.z = 0.0
+		_visual_root.position.y = 0.0
 	state = EnemyState.RETREATING
 	_retreat_timer = 0.0
 	_cancel_draw()
@@ -652,6 +726,11 @@ func _find_obstructing_wall_in_range(cur_pos: Vector3, move_dir: Vector3, engage
 func _enter_defeated() -> void:
 	if state == EnemyState.DEFEATED:
 		return
+	_slip_velocity = Vector3.ZERO
+	_slip_tilt = 0.0
+	if _visual_root != null:
+		_visual_root.rotation.z = 0.0
+		_visual_root.position.y = 0.0
 	state = EnemyState.DEFEATED
 	_defeat_timer = 0.0
 	_cancel_draw()

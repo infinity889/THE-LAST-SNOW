@@ -607,7 +607,7 @@ func apply_gift_effect(def: GiftDefinitionScript) -> Dictionary:
 					def.duration,
 					def.effect_strength
 				)
-			return {"type": &"winter_rush", "duration": def.duration, "speed_multiplier": def.effect_strength}
+			return {"type": &"ice_rink", "duration": def.duration}
 
 		GiftDefinitionScript.GiftType.RED_ENDLESS_BLIZZARD:
 			if _buff_controller != null:

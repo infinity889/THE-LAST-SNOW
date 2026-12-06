@@ -19,6 +19,7 @@ const EPSILON := 0.0001
 
 signal snow_changed(total_snow: float)
 signal cells_updated(indices: PackedInt32Array)
+signal map_ice_changed(active: bool)
 
 @export_group("Grid Dimensions")
 @export var arena_bounds: Rect2 = Rect2(-16.5, -13.5, 33.0, 27.0)
@@ -57,6 +58,11 @@ var _snow_texture: ImageTexture = null
 var _snow_surface_mesh: MeshInstance3D = null
 var _snow_shader_mat: ShaderMaterial = null
 var _snow_tex_dirty: bool = false
+var map_ice_active: bool = false
+var _map_ice_blend: float = 0.0
+var _ice_overlay_mesh: MeshInstance3D = null
+var _ice_overlay_mat: StandardMaterial3D = null
+var _ice_frost_particles: CPUParticles3D = null
 
 var _total_snow: float = 0.0
 var _layout_prepared: bool = false
@@ -82,9 +88,58 @@ func _ready() -> void:
 	_refresh_all_visuals()
 
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	if _snow_tex_dirty:
 		_flush_snow_texture()
+	_step_map_ice_visuals(delta)
+
+
+func set_map_ice_active(active: bool, instant: bool = false) -> void:
+	var changed := (map_ice_active != active)
+	map_ice_active = active
+	if instant:
+		_map_ice_blend = 1.0 if active else 0.0
+	elif active and _map_ice_blend < 0.35:
+		_map_ice_blend = 0.35
+	_apply_map_ice_visuals()
+	if changed:
+		map_ice_changed.emit(active)
+
+
+func is_map_ice_active() -> bool:
+	return map_ice_active
+
+
+func is_position_iced(world_position: Vector3) -> bool:
+	if map_ice_active:
+		return true
+	var cell := world_to_cell(world_position)
+	var idx := cell.y * columns + cell.x
+	if idx >= 0 and idx < _surface_state.size():
+		return _surface_state[idx] == SurfaceState.ICE
+	return false
+
+
+func _step_map_ice_visuals(delta: float) -> void:
+	var target := 1.0 if map_ice_active else 0.0
+	if absf(_map_ice_blend - target) <= 0.001:
+		return
+	var rate := 3.6 if map_ice_active else 2.6
+	_map_ice_blend = move_toward(_map_ice_blend, target, rate * maxf(0.0, delta))
+	_apply_map_ice_visuals()
+
+
+func _apply_map_ice_visuals() -> void:
+	var b := clampf(_map_ice_blend, 0.0, 1.0)
+	if _snow_shader_mat != null:
+		_snow_shader_mat.set_shader_parameter("ice_glaze", b)
+	if _ice_overlay_mesh != null:
+		_ice_overlay_mesh.visible = b > 0.01
+	if _ice_overlay_mat != null:
+		_ice_overlay_mat.albedo_color = Color(0.58, 0.86, 1.0, 0.44 * b)
+		_ice_overlay_mat.emission_energy_multiplier = 0.42 * b
+	if _ice_frost_particles != null:
+		_ice_frost_particles.emitting = map_ice_active
 
 
 func configure_from_environment(parlor: Node) -> void:
@@ -313,6 +368,7 @@ func reset_snow() -> void:
 	_surface_state.fill(SurfaceState.WOOD)
 	_heat_exposure.fill(0.0)
 	_total_snow = 0.0
+	set_map_ice_active(false, true)
 	_initial_generated = false
 	_refresh_all_visuals()
 	set_sparkles_enabled(false)
@@ -864,6 +920,70 @@ func _build_visual_nodes() -> void:
 		)
 		_sync_shader_uniforms()
 
+	if _ice_overlay_mesh == null:
+		_ice_overlay_mat = StandardMaterial3D.new()
+		_ice_overlay_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		_ice_overlay_mat.albedo_color = Color(0.58, 0.86, 1.0, 0.0)
+		_ice_overlay_mat.roughness = 0.08
+		_ice_overlay_mat.metallic = 0.10
+		_ice_overlay_mat.emission_enabled = true
+		_ice_overlay_mat.emission = Color(0.32, 0.72, 0.98, 1.0)
+		_ice_overlay_mat.emission_energy_multiplier = 0.0
+		_ice_overlay_mat.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+
+		var ice_plane := PlaneMesh.new()
+		ice_plane.size = arena_bounds.size
+		ice_plane.material = _ice_overlay_mat
+
+		_ice_overlay_mesh = MeshInstance3D.new()
+		_ice_overlay_mesh.name = "MapIceOverlay"
+		_ice_overlay_mesh.mesh = ice_plane
+		_ice_overlay_mesh.position = Vector3(
+			arena_bounds.position.x + arena_bounds.size.x * 0.5,
+			0.022,
+			arena_bounds.position.y + arena_bounds.size.y * 0.5
+		)
+		_ice_overlay_mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_ice_overlay_mesh.visible = false
+		_visuals_root.add_child(_ice_overlay_mesh)
+	else:
+		var existing_ice := _ice_overlay_mesh.mesh as PlaneMesh
+		if existing_ice != null:
+			existing_ice.size = arena_bounds.size
+		_ice_overlay_mesh.position = Vector3(
+			arena_bounds.position.x + arena_bounds.size.x * 0.5,
+			0.022,
+			arena_bounds.position.y + arena_bounds.size.y * 0.5
+		)
+
+	if _ice_frost_particles == null:
+		_ice_frost_particles = CPUParticles3D.new()
+		_ice_frost_particles.name = "MapIceFrostParticles"
+		_ice_frost_particles.amount = 36
+		_ice_frost_particles.lifetime = 1.6
+		_ice_frost_particles.emitting = false
+		_ice_frost_particles.emission_shape = CPUParticles3D.EMISSION_SHAPE_BOX
+		_ice_frost_particles.emission_box_extents = Vector3(13.5, 0.12, 10.5)
+		_ice_frost_particles.position = Vector3(0.0, 0.18, 0.0)
+		_ice_frost_particles.direction = Vector3(0.0, 1.0, 0.0)
+		_ice_frost_particles.spread = 45.0
+		_ice_frost_particles.gravity = Vector3(0.0, 0.18, 0.0)
+		_ice_frost_particles.initial_velocity_min = 0.15
+		_ice_frost_particles.initial_velocity_max = 0.55
+		_ice_frost_particles.scale_amount_min = 0.55
+		_ice_frost_particles.scale_amount_max = 1.25
+		var shard_mesh := BoxMesh.new()
+		shard_mesh.size = Vector3(0.055, 0.055, 0.055)
+		var shard_mat := StandardMaterial3D.new()
+		shard_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		shard_mat.albedo_color = Color(0.72, 0.93, 1.0, 0.82)
+		shard_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		shard_mesh.material = shard_mat
+		_ice_frost_particles.mesh = shard_mesh
+		_effects_root.add_child(_ice_frost_particles)
+
+	_apply_map_ice_visuals()
+
 	if _sparkle_particles == null:
 		_sparkle_particles = CPUParticles3D.new()
 		_sparkle_particles.name = "SnowSparkles"
@@ -944,6 +1064,7 @@ func _sync_shader_uniforms() -> void:
 	_snow_shader_mat.set_shader_parameter("snow_crest_color", snow_deep_color)
 	_snow_shader_mat.set_shader_parameter("snow_shadow_tint", snow_thin_color)
 	_snow_shader_mat.set_shader_parameter("snow_edge_tint", snow_warm_edge_color)
+	_snow_shader_mat.set_shader_parameter("ice_glaze", clampf(_map_ice_blend, 0.0, 1.0))
 
 
 func _refresh_all_visuals() -> void:

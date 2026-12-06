@@ -21,6 +21,7 @@ uniform float micro_normal_strength : hint_range(0.0, 0.5) = 0.28;
 uniform vec3 snow_crest_color : source_color = vec3(0.86, 0.89, 0.925);
 uniform vec3 snow_shadow_tint : source_color = vec3(0.58, 0.64, 0.73);
 uniform vec3 snow_edge_tint : source_color = vec3(0.75, 0.80, 0.86);
+uniform float ice_glaze : hint_range(0.0, 1.0) = 0.0;
 
 varying vec2 v_world_xz;
 varying float v_height;
@@ -163,10 +164,16 @@ void fragment() {
 	float melt_damp = clamp(heat * (1.0 - depth_t * 0.50), 0.0, 0.65);
 	base_col = mix(base_col, vec3(0.66, 0.70, 0.75), melt_damp * 0.28);
 
+	// Magical Ice Rink glaze (Blue Gift): freezes snow into shimmering glacier ice
+	float glaze = clamp(ice_glaze, 0.0, 1.0);
+	float ice_sheen = smoothstep(0.32, 0.85, n_fine * 0.55 + n_grain * 0.45);
+	vec3 ice_col = mix(vec3(0.54, 0.82, 0.98), vec3(0.84, 0.96, 1.0), ice_sheen);
+	base_col = mix(base_col, ice_col, glaze * 0.62);
+
 	ALBEDO = base_col;
-	METALLIC = 0.0;
-	ROUGHNESS = clamp(mix(0.96, 0.88, n_grain) - melt_damp * 0.22, 0.66, 0.97);
-	SPECULAR = 0.16 + melt_damp * 0.10;
-	EMISSION = vec3(0.0);
+	METALLIC = glaze * 0.10;
+	ROUGHNESS = mix(clamp(mix(0.96, 0.88, n_grain) - melt_damp * 0.22, 0.66, 0.97), 0.12, glaze);
+	SPECULAR = mix(0.16 + melt_damp * 0.10, 0.86, glaze);
+	EMISSION = vec3(0.11, 0.27, 0.42) * glaze * (0.45 + 0.55 * ice_sheen);
 	ALPHA = alpha_mask;
 }

@@ -18,12 +18,12 @@ signal buff_expired(buff_type: BuffType)
 signal buffs_changed()
 
 const DEFAULT_DURATIONS := {
-	BuffType.WINTER_RUSH: 12.0,
+	BuffType.WINTER_RUSH: 5.0,
 	BuffType.ENDLESS_BLIZZARD: 10.0,
 }
 
 const DEFAULT_STRENGTHS := {
-	BuffType.WINTER_RUSH: 1.5,
+	BuffType.WINTER_RUSH: 1.0,
 	BuffType.ENDLESS_BLIZZARD: 1.0,
 }
 
@@ -31,12 +31,12 @@ const BUFF_METADATA := {
 	BuffType.WINTER_RUSH: {
 		"name_key": &"gift_blue_name",
 		"subtitle_key": &"gift_blue_sub",
-		"name_ru": "Зимний рывок",
-		"name_en": "Winter Rush",
-		"name_kk": "Қысқы серпіліс",
-		"subtitle_ru": "+50% скорости",
-		"subtitle_en": "+50% speed",
-		"subtitle_kk": "+50% жылдамдық",
+		"name_ru": "Ледяной каток",
+		"name_en": "Ice Rink",
+		"name_kk": "Мұз айдыны",
+		"subtitle_ru": "Лёд на карте · мыши падают",
+		"subtitle_en": "Icy floor · mice slip & fall",
+		"subtitle_kk": "Едендегі мұз · тышқандар құлайды",
 		"icon": "❄",
 		"accent": Color("#83C9FF"),
 		"border": Color("#3266AD"),
@@ -111,10 +111,11 @@ func has_buff(buff_type: BuffType) -> bool:
 
 
 func get_movement_speed_multiplier() -> float:
-	if not has_buff(BuffType.WINTER_RUSH):
-		return 1.0
-	var entry: Dictionary = _active_buffs[BuffType.WINTER_RUSH]
-	return maxf(1.0, float(entry.get("strength", 1.5)))
+	return 1.0
+
+
+func has_map_ice() -> bool:
+	return has_buff(BuffType.WINTER_RUSH)
 
 
 func has_unlimited_throwing_ammo() -> bool:
