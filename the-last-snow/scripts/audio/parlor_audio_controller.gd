@@ -8,12 +8,24 @@ extends Node
 ## external file dependencies or size overhead.
 
 const SAMPLE_RATE := 16000
+const CUTSCENE_MUSIC := preload("res://assets/audio/cutscene_music.mp3")
+const WAVE_1_MUSIC := preload("res://assets/audio/wave_1_music.mp3")
+const WAVE_2_MUSIC := preload("res://assets/audio/wave_2_music.mp3")
+const WAVE_3_MUSIC := preload("res://assets/audio/wave_3_music.mp3")
+const WAVE_MUSIC_TRACKS: Dictionary = {
+	1: WAVE_1_MUSIC,
+	2: WAVE_2_MUSIC,
+	3: WAVE_3_MUSIC,
+}
 
 @export var music_volume: float = 0.36
+@export var wave_music_volume: float = 0.50
+@export var cutscene_music_volume: float = 0.56
 @export var ambient_volume: float = 0.24
 @export var sfx_volume: float = 0.72
 
 var _music_player: AudioStreamPlayer = null
+var _cutscene_music_player: AudioStreamPlayer = null
 var _wind_player: AudioStreamPlayer = null
 var _sfx_players: Array[AudioStreamPlayer] = []
 var _sfx_cursor: int = 0
@@ -22,6 +34,12 @@ var _music_stream: AudioStreamWAV = null
 var _wind_stream: AudioStreamWAV = null
 var _sfx_bank: Dictionary = {}
 var _cooldowns: Dictionary = {}
+
+var _active_wave_music: int = 0
+var _music_base_volume: float = 0.36
+var _music_fade_progress: float = 1.0
+var _music_fade_duration: float = 0.45
+var _music_ducked: bool = false
 
 
 func _ready() -> void:
@@ -41,22 +59,107 @@ func _process(delta: float) -> void:
 			_cooldowns.erase(k)
 		else:
 			_cooldowns[k] = rem
+	if _music_player != null and _music_player.playing and _music_fade_progress < 1.0:
+		_music_fade_progress = minf(1.0, _music_fade_progress + delta / maxf(0.05, _music_fade_duration))
+		_apply_music_volume()
+
+
+func get_music_player() -> AudioStreamPlayer:
+	return _music_player
+
+
+func get_wave_music_stream(wave_number: int) -> AudioStream:
+	return WAVE_MUSIC_TRACKS.get(wave_number, null) as AudioStream
+
+
+func get_active_wave_music() -> int:
+	return _active_wave_music
 
 
 func start_music(low_intro_mix: bool = false) -> void:
+	stop_cutscene_music()
 	if _music_player == null or _music_stream == null:
 		return
-	var vol := music_volume * (0.65 if low_intro_mix else 1.0)
-	_music_player.volume_db = linear_to_db(maxf(0.0001, vol))
-	if not _music_player.playing:
+	var switching := (_active_wave_music != 0 or _music_player.stream != _music_stream)
+	_active_wave_music = 0
+	_music_base_volume = music_volume * (0.65 if low_intro_mix else 1.0)
+	if switching or not _music_player.playing:
 		_music_player.stream = _music_stream
+		_music_fade_progress = 0.25 if switching else 1.0
+		_apply_music_volume()
 		_music_player.play()
+	else:
+		_apply_music_volume()
+
+
+func start_wave_music(wave_number: int) -> bool:
+	stop_cutscene_music()
+	if _music_player == null:
+		return false
+	var track := get_wave_music_stream(wave_number)
+	if track == null:
+		return false
+	if track is AudioStreamMP3:
+		(track as AudioStreamMP3).loop = true
+	_music_base_volume = wave_music_volume
+	if _active_wave_music == wave_number and _music_player.playing and _music_player.stream == track:
+		_apply_music_volume()
+		return true
+	_active_wave_music = wave_number
+	_music_player.stream = track
+	_music_fade_progress = 0.20
+	_apply_music_volume()
+	_music_player.play(0.0)
+	return true
+
+
+func stop_music() -> void:
+	_active_wave_music = 0
+	_music_fade_progress = 1.0
+	if _music_player != null and _music_player.playing:
+		_music_player.stop()
+
+
+func set_music_ducked(ducked: bool) -> void:
+	_music_ducked = ducked
+	_apply_music_volume()
+
+
+func start_cutscene_music() -> void:
+	_active_wave_music = 0
+	_music_ducked = false
+	_music_fade_progress = 1.0
+	if _music_player != null and _music_player.playing:
+		_music_player.stop()
+	if _cutscene_music_player == null or CUTSCENE_MUSIC == null:
+		return
+	_cutscene_music_player.stream = CUTSCENE_MUSIC
+	_cutscene_music_player.volume_db = linear_to_db(maxf(0.0001, cutscene_music_volume))
+	_cutscene_music_player.play(0.0)
+
+
+func stop_cutscene_music() -> void:
+	if _cutscene_music_player != null and _cutscene_music_player.playing:
+		_cutscene_music_player.stop()
+
+
+func get_cutscene_music_player() -> AudioStreamPlayer:
+	return _cutscene_music_player
 
 
 func set_music_intensity(normalized: float) -> void:
 	if _music_player == null:
 		return
-	var vol := music_volume * clampf(normalized, 0.0, 1.2)
+	var base := wave_music_volume if _active_wave_music > 0 else music_volume
+	_music_base_volume = base * clampf(normalized, 0.0, 1.2)
+	_apply_music_volume()
+
+
+func _apply_music_volume() -> void:
+	if _music_player == null:
+		return
+	var duck_mult := 0.42 if _music_ducked else 1.0
+	var vol := _music_base_volume * _music_fade_progress * duck_mult
 	_music_player.volume_db = linear_to_db(maxf(0.0001, vol))
 
 
@@ -75,8 +178,13 @@ func stop_winter_wind() -> void:
 
 
 func stop_all() -> void:
+	_active_wave_music = 0
+	_music_ducked = false
+	_music_fade_progress = 1.0
 	if _music_player != null and _music_player.playing:
 		_music_player.stop()
+	if _cutscene_music_player != null and _cutscene_music_player.playing:
+		_cutscene_music_player.stop()
 	if _wind_player != null and _wind_player.playing:
 		_wind_player.stop()
 	for p in _sfx_players:
@@ -114,6 +222,12 @@ func _build_players() -> void:
 	_music_player.name = "MusicPlayer"
 	_music_player.bus = music_bus
 	add_child(_music_player)
+
+	_cutscene_music_player = AudioStreamPlayer.new()
+	_cutscene_music_player.name = "CutsceneMusicPlayer"
+	_cutscene_music_player.bus = music_bus
+	_cutscene_music_player.stream = CUTSCENE_MUSIC
+	add_child(_cutscene_music_player)
 
 	_wind_player = AudioStreamPlayer.new()
 	_wind_player.name = "WindAmbientPlayer"
@@ -154,6 +268,16 @@ func _synthesize_bank() -> void:
 	_sfx_bank[&"boss_stun"] = _make_tone_seq([659.25, 880.0, 1174.66], 0.08, 0.44)
 	_sfx_bank[&"victory"] = _make_tone_seq([523.25, 659.25, 783.99, 1046.5], 0.16, 0.46)
 	_sfx_bank[&"defeat"] = _make_tone_seq([329.63, 293.66, 261.63, 220.0], 0.26, 0.42)
+	_sfx_bank[&"snow_wave"] = _make_filtered_noise(1.35, 0.28, 0.22)
+	_sfx_bank[&"wall_form"] = _make_tone_seq([392.0, 523.25, 659.25, 783.99], 0.11, 0.36)
+	_sfx_bank[&"globe_anticipation"] = _make_tone_seq([783.99, 987.77, 1174.66], 0.10, 0.26)
+	_sfx_bank[&"globe_pulse"] = _make_magic_shimmer(0.82, 0.38)
+	_sfx_bank[&"wall_hit"] = _make_sweep(175.0, 74.0, 0.16, 0.38)
+	_sfx_bank[&"wall_collapse"] = _make_filtered_noise(0.42, 0.44, 0.28)
+	_sfx_bank[&"wall_repair"] = _make_tone_seq([587.33, 880.0], 0.08, 0.32)
+	_sfx_bank[&"wall_restore"] = _make_tone_seq([440.0, 587.33, 880.0, 1046.5], 0.09, 0.38)
+	_sfx_bank[&"bow_shoot"] = _make_sweep(680.0, 220.0, 0.16, 0.34)
+	_sfx_bank[&"arrow_hit"] = _make_click(310.0, 0.055, 0.28)
 
 
 func _make_christmas_eve_celesta_loop() -> AudioStreamWAV:
