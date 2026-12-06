@@ -2,6 +2,7 @@ extends SceneTree
 
 const TESTS_DIR := "res://tests"
 const TestAssertScript := preload("res://tests/test_assert.gd")
+const LocScript := preload("res://scripts/ui/loc.gd")
 
 
 var _started: bool = false
@@ -45,6 +46,7 @@ func _run_all() -> void:
 				continue
 
 			total_tests += 1
+			LocScript.set_locale(&"ru", false)
 			var t: RefCounted = TestAssertScript.new()
 			if suite.has_method("set_tree"):
 				suite.call("set_tree", self)
