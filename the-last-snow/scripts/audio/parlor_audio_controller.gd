@@ -12,6 +12,8 @@ const CUTSCENE_MUSIC := preload("res://assets/audio/cutscene_music.mp3")
 const WAVE_1_MUSIC := preload("res://assets/audio/wave_1_music.mp3")
 const WAVE_2_MUSIC := preload("res://assets/audio/wave_2_music.mp3")
 const WAVE_3_MUSIC := preload("res://assets/audio/wave_3_music.mp3")
+const PREPARATION_MUSIC := preload("res://assets/audio/preparation_music.mp3")
+const BOSS_MUSIC := preload("res://assets/audio/boss_music.mp3")
 const WAVE_MUSIC_TRACKS: Dictionary = {
 	1: WAVE_1_MUSIC,
 	2: WAVE_2_MUSIC,
@@ -19,7 +21,9 @@ const WAVE_MUSIC_TRACKS: Dictionary = {
 }
 
 @export var music_volume: float = 0.36
+@export var preparation_music_volume: float = 0.46
 @export var wave_music_volume: float = 0.50
+@export var boss_music_volume: float = 0.56
 @export var cutscene_music_volume: float = 0.56
 @export var ambient_volume: float = 0.24
 @export var sfx_volume: float = 0.72
@@ -36,6 +40,8 @@ var _sfx_bank: Dictionary = {}
 var _cooldowns: Dictionary = {}
 
 var _active_wave_music: int = 0
+var _is_preparation_music_active: bool = false
+var _is_boss_music_active: bool = false
 var _music_base_volume: float = 0.36
 var _music_fade_progress: float = 1.0
 var _music_fade_duration: float = 0.45
@@ -76,12 +82,30 @@ func get_active_wave_music() -> int:
 	return _active_wave_music
 
 
+func get_preparation_music_stream() -> AudioStream:
+	return PREPARATION_MUSIC
+
+
+func is_preparation_music_active() -> bool:
+	return _is_preparation_music_active
+
+
+func get_boss_music_stream() -> AudioStream:
+	return BOSS_MUSIC
+
+
+func is_boss_music_active() -> bool:
+	return _is_boss_music_active
+
+
 func start_music(low_intro_mix: bool = false) -> void:
 	stop_cutscene_music()
 	if _music_player == null or _music_stream == null:
 		return
-	var switching := (_active_wave_music != 0 or _music_player.stream != _music_stream)
+	var switching := (_active_wave_music != 0 or _is_preparation_music_active or _is_boss_music_active or _music_player.stream != _music_stream)
 	_active_wave_music = 0
+	_is_preparation_music_active = false
+	_is_boss_music_active = false
 	_music_base_volume = music_volume * (0.65 if low_intro_mix else 1.0)
 	if switching or not _music_player.playing:
 		_music_player.stream = _music_stream
@@ -90,6 +114,29 @@ func start_music(low_intro_mix: bool = false) -> void:
 		_music_player.play()
 	else:
 		_apply_music_volume()
+
+
+func start_preparation_music() -> bool:
+	stop_cutscene_music()
+	if _music_player == null:
+		return false
+	var track := get_preparation_music_stream()
+	if track == null:
+		return false
+	if track is AudioStreamMP3:
+		(track as AudioStreamMP3).loop = true
+	_active_wave_music = 0
+	_is_boss_music_active = false
+	_music_base_volume = preparation_music_volume
+	if _is_preparation_music_active and _music_player.playing and _music_player.stream == track:
+		_apply_music_volume()
+		return true
+	_is_preparation_music_active = true
+	_music_player.stream = track
+	_music_fade_progress = 0.20
+	_apply_music_volume()
+	_music_player.play(0.0)
+	return true
 
 
 func start_wave_music(wave_number: int) -> bool:
@@ -101,6 +148,8 @@ func start_wave_music(wave_number: int) -> bool:
 		return false
 	if track is AudioStreamMP3:
 		(track as AudioStreamMP3).loop = true
+	_is_preparation_music_active = false
+	_is_boss_music_active = false
 	_music_base_volume = wave_music_volume
 	if _active_wave_music == wave_number and _music_player.playing and _music_player.stream == track:
 		_apply_music_volume()
@@ -113,8 +162,33 @@ func start_wave_music(wave_number: int) -> bool:
 	return true
 
 
+func start_boss_music() -> bool:
+	stop_cutscene_music()
+	if _music_player == null:
+		return false
+	var track := get_boss_music_stream()
+	if track == null:
+		return false
+	if track is AudioStreamMP3:
+		(track as AudioStreamMP3).loop = true
+	_active_wave_music = 0
+	_is_preparation_music_active = false
+	_music_base_volume = boss_music_volume
+	if _is_boss_music_active and _music_player.playing and _music_player.stream == track:
+		_apply_music_volume()
+		return true
+	_is_boss_music_active = true
+	_music_player.stream = track
+	_music_fade_progress = 0.20
+	_apply_music_volume()
+	_music_player.play(0.0)
+	return true
+
+
 func stop_music() -> void:
 	_active_wave_music = 0
+	_is_preparation_music_active = false
+	_is_boss_music_active = false
 	_music_fade_progress = 1.0
 	if _music_player != null and _music_player.playing:
 		_music_player.stop()
@@ -127,6 +201,8 @@ func set_music_ducked(ducked: bool) -> void:
 
 func start_cutscene_music() -> void:
 	_active_wave_music = 0
+	_is_preparation_music_active = false
+	_is_boss_music_active = false
 	_music_ducked = false
 	_music_fade_progress = 1.0
 	if _music_player != null and _music_player.playing:
@@ -150,7 +226,7 @@ func get_cutscene_music_player() -> AudioStreamPlayer:
 func set_music_intensity(normalized: float) -> void:
 	if _music_player == null:
 		return
-	var base := wave_music_volume if _active_wave_music > 0 else music_volume
+	var base := boss_music_volume if _is_boss_music_active else (preparation_music_volume if _is_preparation_music_active else (wave_music_volume if _active_wave_music > 0 else music_volume))
 	_music_base_volume = base * clampf(normalized, 0.0, 1.2)
 	_apply_music_volume()
 
@@ -179,6 +255,8 @@ func stop_winter_wind() -> void:
 
 func stop_all() -> void:
 	_active_wave_music = 0
+	_is_preparation_music_active = false
+	_is_boss_music_active = false
 	_music_ducked = false
 	_music_fade_progress = 1.0
 	if _music_player != null and _music_player.playing:
@@ -278,6 +356,7 @@ func _synthesize_bank() -> void:
 	_sfx_bank[&"wall_restore"] = _make_tone_seq([440.0, 587.33, 880.0, 1046.5], 0.09, 0.38)
 	_sfx_bank[&"bow_shoot"] = _make_sweep(680.0, 220.0, 0.16, 0.34)
 	_sfx_bank[&"arrow_hit"] = _make_click(310.0, 0.055, 0.28)
+	_sfx_bank[&"ice_freeze"] = _make_tone_seq([1174.66, 1567.98, 2093.0, 2637.02], 0.075, 0.42)
 
 
 func _make_christmas_eve_celesta_loop() -> AudioStreamWAV:
