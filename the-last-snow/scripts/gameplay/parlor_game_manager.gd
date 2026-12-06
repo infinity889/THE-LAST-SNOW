@@ -29,6 +29,7 @@ const GiftDefinitionScript := preload("res://scripts/gifts/gift_definition.gd")
 const ChristmasGiftScript := preload("res://scripts/gifts/christmas_gift.gd")
 const GameplayHUDScript := preload("res://scripts/ui/gameplay_hud.gd")
 const ParlorAudioControllerScript := preload("res://scripts/audio/parlor_audio_controller.gd")
+const ScoreRecordsScript := preload("res://scripts/gameplay/score_records.gd")
 
 enum GameState {
 	MAIN_MENU,
@@ -67,6 +68,7 @@ signal enemy_defeated(total_defeated: int)
 @export var default_first_person_view: bool = true
 @export var preparation_duration_sec: float = 6.0
 @export var boss_preparation_duration_sec: float = 6.0
+@export var score_storage_path: String = "user://menu.cfg"
 
 const BOSS_SPAWN_POS := Vector3(0.0, 0.0, 11.2)
 const BOSS_INTRO_MARCH_POS := Vector3(0.0, 0.0, 9.0)
@@ -86,6 +88,11 @@ var boss_was_defeated: bool = false
 var snowballs_thrown: int = 0
 var walls_repaired_count: int = 0
 var gameplay_elapsed_seconds: float = 0.0
+var current_score: int = 0
+var best_score: int = 0
+var is_new_record: bool = false
+var last_leaderboard: Array[Dictionary] = []
+var _run_score_recorded: bool = false
 
 var active_boss: RatKingController = null
 var _intro_scout_mouse: MouseSoldierController = null
@@ -442,11 +449,13 @@ func _connect_signals() -> void:
 			walls_repaired_count += 1
 			audio.play_sfx(&"wall_repair", randf_range(0.95, 1.05), 0.10)
 			tutorial_controller.notify_wall_repaired()
+			_refresh_live_score()
 		)
 		castle_walls.wall_restored.connect(func(_wall: SnowWall, _new_hp: float, _cost: int) -> void:
 			walls_repaired_count += 1
 			audio.play_sfx(&"wall_restore", 1.0, 0.14)
 			tutorial_controller.notify_wall_repaired()
+			_refresh_live_score()
 			if is_gameplay_active():
 				hud.show_toast(Loc.t(&"toast_wall_restored"), 2.2)
 		)
@@ -666,6 +675,13 @@ func _reset_run_state() -> void:
 	snowballs_thrown = 0
 	walls_repaired_count = 0
 	gameplay_elapsed_seconds = 0.0
+	current_score = 0
+	is_new_record = false
+	_run_score_recorded = false
+	best_score = ScoreRecordsScript.load_best_score(score_storage_path)
+	last_leaderboard = ScoreRecordsScript.load_leaderboard(score_storage_path)
+	if hud != null:
+		hud.update_score(current_score, best_score)
 	active_boss = null
 	_intro_scout_mouse = null
 	_boss_has_spawned = false
@@ -1141,6 +1157,7 @@ func _on_wave_manager_wave_completed(wave_number: int) -> void:
 		)
 	if audio != null:
 		audio.play_sfx(&"wall_restore", 1.08, 0.2)
+	_refresh_live_score()
 	wave_completed.emit(wave_number)
 
 	if wave_number == 1:
@@ -1528,6 +1545,7 @@ func _on_mouse_defeated(enemy: Node3D) -> void:
 		soldiers_defeated += 1
 
 	enemy_defeated.emit(total_defeated_enemies)
+	_refresh_live_score()
 
 	if wave_manager != null:
 		wave_manager.notify_enemy_defeated(enemy)
@@ -1543,6 +1561,7 @@ func _on_rat_king_defeated(boss: Node3D) -> void:
 	_terminal_resolved = true
 	boss_was_defeated = true
 	_boss_reinforcement_ids.clear()
+	_refresh_live_score()
 
 	if wave_manager != null:
 		wave_manager.stop_wave()
@@ -1597,6 +1616,7 @@ func _on_victory_cinematic_finished() -> void:
 	_clear_runtime_entities()
 	_set_state(GameState.VICTORY)
 	_sync_mouse_capture()
+	_finalize_run_score(true)
 	if hud != null:
 		hud.set_hud_visible(false)
 		hud.set_boss_bar_visible(false)
@@ -1628,6 +1648,7 @@ func _on_castle_destroyed() -> void:
 	fireplace_heat.set_melting_active(false)
 	if castle_walls != null:
 		castle_walls.clear_highlights()
+	_finalize_run_score(false)
 	if hud != null:
 		hud.update_wall_prompt({"visible": false})
 		hud.set_boss_bar_visible(false)
@@ -1647,12 +1668,51 @@ func _on_castle_destroyed() -> void:
 	game_lost.emit()
 
 
+func _refresh_live_score() -> void:
+	current_score = ScoreRecordsScript.compute_score(_build_score_input_dict())
+	if hud != null:
+		hud.update_score(current_score, maxi(best_score, current_score))
+
+
+func _finalize_run_score(is_victory: bool) -> void:
+	if _run_score_recorded:
+		return
+	_run_score_recorded = true
+	var should_persist := DisplayServer.get_name() != "headless" or score_storage_path != ScoreRecordsScript.DEFAULT_PATH
+	var rec := ScoreRecordsScript.record_run(_build_score_input_dict(), is_victory, score_storage_path, should_persist)
+	current_score = int(rec.get("score", 0))
+	best_score = int(rec.get("best_score", best_score))
+	is_new_record = bool(rec.get("is_new_record", false))
+	var board_raw: Variant = rec.get("leaderboard", [])
+	last_leaderboard.clear()
+	if board_raw is Array:
+		for item in board_raw:
+			if item is Dictionary:
+				last_leaderboard.append(item)
+	if hud != null:
+		hud.update_score(current_score, best_score)
+
+
+func _build_score_input_dict() -> Dictionary:
+	return {
+		"waves_completed": waves_completed,
+		"highest_wave_reached": highest_wave_reached,
+		"soldiers_defeated": soldiers_defeated,
+		"archers_defeated": archers_defeated,
+		"boss_defeated": boss_was_defeated,
+		"walls_repaired": walls_repaired_count,
+		"castle_hp": castle_health.current_hp if castle_health != null else 0.0,
+		"time_seconds": gameplay_elapsed_seconds,
+	}
+
+
 func get_runtime_statistics() -> Dictionary:
 	var wave_label := Loc.t(&"stats_wave_tutorial")
 	if highest_wave_reached >= 4:
 		wave_label = Loc.t(&"boss_name")
 	elif highest_wave_reached >= 1:
 		wave_label = Loc.t(&"stats_wave_num", [highest_wave_reached, wave_manager.get_total_wave_count() if wave_manager != null else 3])
+	var live_score := current_score if _run_score_recorded else ScoreRecordsScript.compute_score(_build_score_input_dict())
 	return {
 		"waves_completed": waves_completed,
 		"total_waves": wave_manager.get_total_wave_count() if wave_manager != null else 3,
@@ -1667,6 +1727,10 @@ func get_runtime_statistics() -> Dictionary:
 		"castle_hp": castle_health.current_hp if castle_health != null else 0.0,
 		"castle_max_hp": castle_health.max_hp if castle_health != null else 100.0,
 		"time_seconds": gameplay_elapsed_seconds,
+		"score": live_score,
+		"best_score": maxi(best_score, live_score),
+		"is_new_record": is_new_record,
+		"leaderboard": last_leaderboard.duplicate(true),
 	}
 
 

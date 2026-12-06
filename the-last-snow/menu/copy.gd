@@ -30,7 +30,8 @@ const TEXT := {
 		"step2": "Мышь сбита. Снег на полу замедляет врагов, а снег в коме помогает атаковать.",
 		"roll": "Собрать ком",
 		"launch": "Запустить ком",
-		"retry": "Повторить"
+		"retry": "Повторить",
+		"bestScore": "★ Рекорд: %s"
 	},
 	"kk": {
 		"locale": "Тіл",
@@ -61,7 +62,8 @@ const TEXT := {
 		"step2": "Тышқан құлады. Едендегі қар жауды баяулатады, ал қар добы шабуылдауға көмектеседі.",
 		"roll": "Қар добын жасау",
 		"launch": "Қар добын жіберу",
-		"retry": "Қайталау"
+		"retry": "Қайталау",
+		"bestScore": "★ Рекорд: %s"
 	},
 	"en": {
 		"locale": "Language",
@@ -92,6 +94,7 @@ const TEXT := {
 		"step2": "Mouse down. Snow on the floor slows enemies. Snow in your ball lets you attack.",
 		"roll": "Roll a snowball",
 		"launch": "Launch snowball",
-		"retry": "Try again"
+		"retry": "Try again",
+		"bestScore": "★ Best Score: %s"
 	}
 }

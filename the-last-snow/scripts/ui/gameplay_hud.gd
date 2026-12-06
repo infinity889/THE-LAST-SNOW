@@ -12,6 +12,7 @@ signal main_menu_requested()
 const GiftDefinitionScript := preload("res://scripts/gifts/gift_definition.gd")
 const ChristmasGiftScript := preload("res://scripts/gifts/christmas_gift.gd")
 const Flags := preload("res://menu/flags.gd")
+const ScoreRecordsScript := preload("res://scripts/gameplay/score_records.gd")
 const BODY_FONT_FILE := preload("res://fonts/Manrope.ttf")
 const DISPLAY_FONT_FILE := preload("res://fonts/CormorantGaramond.ttf")
 
@@ -120,6 +121,12 @@ var _snowball_slot_empty_style: StyleBoxFlat = null
 var _speed_label: Label = null
 var _speed_bar: ProgressBar = null
 var _speed_fill_style: StyleBoxFlat = null
+var _score_panel: PanelContainer = null
+var _score_title_label: Label = null
+var _score_value_label: Label = null
+var _score_best_label: Label = null
+var _last_score: int = 0
+var _last_best_score: int = 0
 
 var _hints_panel: PanelContainer = null
 var _hints_label: Label = null
@@ -144,9 +151,19 @@ var _pause_overlay: ColorRect = null
 var _pause_lang_label: Label = null
 var _pause_lang_picker: OptionButton = null
 var _defeat_overlay: ColorRect = null
+var _defeat_score_label: Label = null
+var _defeat_new_record_label: Label = null
 var _defeat_stats_label: Label = null
+var _defeat_board_panel: PanelContainer = null
+var _defeat_board_title: Label = null
+var _defeat_board_body: Label = null
 var _victory_overlay: ColorRect = null
+var _victory_score_label: Label = null
+var _victory_new_record_label: Label = null
 var _victory_stats_label: Label = null
+var _victory_board_panel: PanelContainer = null
+var _victory_board_title: Label = null
+var _victory_board_body: Label = null
 var _modal_refs: Dictionary = {}
 
 # Cached dynamic state for live locale switching
@@ -233,6 +250,9 @@ func apply_localization() -> void:
 		update_player_stun(_last_player_stun_rem, _last_player_stun_total)
 	if _snowball_label != null:
 		_snowball_label.text = Loc.t(&"hud_snowballs_title")
+	if _score_title_label != null:
+		_score_title_label.text = Loc.t(&"hud_score_title")
+	update_score(_last_score, _last_best_score)
 	if _tutorial_skip_label != null:
 		_tutorial_skip_label.text = Loc.t(&"tut_card_skip")
 	if _pause_lang_label != null:
@@ -421,7 +441,83 @@ func set_defeat_visible(vis: bool, defeated_count: int = 0, stats: Dictionary = 
 	_sync_crosshair_visibility()
 
 
+func update_score(current_score: int, best_score: int) -> void:
+	_last_score = maxi(0, current_score)
+	_last_best_score = maxi(0, best_score)
+	if _score_title_label != null:
+		_score_title_label.text = Loc.t(&"hud_score_title")
+	if _score_value_label != null:
+		_score_value_label.text = ScoreRecordsScript.format_score(_last_score)
+	if _score_best_label != null:
+		_score_best_label.visible = _last_best_score > 0
+		_score_best_label.text = Loc.t(&"hud_best_score_short", [ScoreRecordsScript.format_score(_last_best_score)])
+
+
+func _format_leaderboard_text(board_raw: Variant) -> String:
+	if not (board_raw is Array) or (board_raw as Array).is_empty():
+		return Loc.t(&"leaderboard_empty")
+	var lines: PackedStringArray = PackedStringArray()
+	var arr: Array = board_raw
+	var limit := mini(5, arr.size())
+	for i in range(limit):
+		var item: Variant = arr[i]
+		if not (item is Dictionary):
+			continue
+		var d: Dictionary = item
+		var sc_str := ScoreRecordsScript.format_score(int(d.get("score", 0)))
+		var tsec := maxi(0, int(d.get("time_sec", 0)))
+		var mm := tsec / 60
+		var ss := tsec % 60
+		if bool(d.get("victory", false)):
+			lines.append(Loc.t(&"leaderboard_entry_win", [i + 1, sc_str, mm, ss]))
+		else:
+			var w := int(d.get("wave", 1))
+			if w >= 4:
+				lines.append(Loc.t(&"leaderboard_entry_boss", [i + 1, sc_str, mm, ss]))
+			else:
+				lines.append(Loc.t(&"leaderboard_entry_loss", [i + 1, sc_str, maxi(1, w), mm, ss]))
+	return "\n".join(lines) if not lines.is_empty() else Loc.t(&"leaderboard_empty")
+
+
+func _render_score_and_leaderboard(
+	score_lbl: Label,
+	new_rec_lbl: Label,
+	board_panel: PanelContainer,
+	board_title: Label,
+	board_body: Label,
+	stats: Dictionary
+) -> void:
+	var has_score := stats.has("score")
+	if score_lbl != null:
+		score_lbl.visible = has_score
+		if has_score:
+			var sc := ScoreRecordsScript.format_score(int(stats.get("score", 0)))
+			var bst := ScoreRecordsScript.format_score(int(stats.get("best_score", 0)))
+			score_lbl.text = Loc.t(&"score_result_line", [sc, bst])
+	if new_rec_lbl != null:
+		var is_nr := bool(stats.get("is_new_record", false))
+		new_rec_lbl.visible = has_score and is_nr
+		new_rec_lbl.text = Loc.t(&"score_new_record")
+	if board_panel != null:
+		var board_raw: Variant = stats.get("leaderboard", [])
+		var show_board := has_score and (board_raw is Array) and not (board_raw as Array).is_empty()
+		board_panel.visible = show_board
+		if show_board:
+			if board_title != null:
+				board_title.text = Loc.t(&"leaderboard_title")
+			if board_body != null:
+				board_body.text = _format_leaderboard_text(board_raw)
+
+
 func _render_defeat_stats(defeated_count: int, stats: Dictionary) -> void:
+	_render_score_and_leaderboard(
+		_defeat_score_label,
+		_defeat_new_record_label,
+		_defeat_board_panel,
+		_defeat_board_title,
+		_defeat_board_body,
+		stats
+	)
 	if _defeat_stats_label == null:
 		return
 	if stats.is_empty():
@@ -454,6 +550,14 @@ func set_victory_visible(vis: bool, defeated_count: int = 0, stats: Dictionary =
 
 
 func _render_victory_stats(defeated_count: int, stats: Dictionary) -> void:
+	_render_score_and_leaderboard(
+		_victory_score_label,
+		_victory_new_record_label,
+		_victory_board_panel,
+		_victory_board_title,
+		_victory_board_body,
+		stats
+	)
 	if _victory_stats_label == null:
 		return
 	if stats.is_empty():
@@ -1875,6 +1979,43 @@ func _build_ui() -> void:
 	_speed_bar.add_theme_stylebox_override("fill", _speed_fill_style)
 	speed_row.add_child(_speed_bar)
 
+	# Compact Live Score & Best Score Card (Top-Right)
+	_score_panel = PanelContainer.new()
+	_score_panel.name = "ScoreCard"
+	_score_panel.custom_minimum_size = Vector2(292, 0)
+	_score_panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	_score_panel.add_theme_stylebox_override("panel", _make_card_style(COL_NAVY, COL_GOLD, 0.86))
+	_score_panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	right_col.add_child(_score_panel)
+
+	var score_box := VBoxContainer.new()
+	score_box.add_theme_constant_override("separation", 3)
+	score_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_score_panel.add_child(score_box)
+
+	var score_row := HBoxContainer.new()
+	score_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	score_box.add_child(score_row)
+
+	_score_title_label = Label.new()
+	_score_title_label.text = Loc.t(&"hud_score_title")
+	_score_title_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_style_label(_score_title_label, _font_ui_bold, 15, COL_GOLD)
+	score_row.add_child(_score_title_label)
+
+	_score_value_label = Label.new()
+	_score_value_label.text = "0"
+	_score_value_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_style_label(_score_value_label, _font_ui_bold, 16, COL_GOLD_BRIGHT)
+	score_row.add_child(_score_value_label)
+
+	_score_best_label = Label.new()
+	_score_best_label.text = ""
+	_score_best_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_score_best_label.visible = false
+	_style_label(_score_best_label, _font_ui_med, 12, COL_IVORY_MUTED)
+	score_box.add_child(_score_best_label)
+
 	_buffs_container = VBoxContainer.new()
 	_buffs_container.name = "ActiveBlessingBuffs"
 	_buffs_container.add_theme_constant_override("separation", 8)
@@ -2306,14 +2447,63 @@ func _build_modal_overlay(
 		_pause_lang_picker.item_selected.connect(_on_pause_language_selected)
 		lang_row.add_child(_pause_lang_picker)
 	elif modal_slot == "defeat" or modal_slot == "victory":
+		var score_lbl := Label.new()
+		score_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		score_lbl.visible = false
+		_style_label(score_lbl, _font_ui_bold if _font_ui_bold != null else sans_font, 20, COL_GOLD_BRIGHT, 2)
+		vbox.add_child(score_lbl)
+
+		var new_rec_lbl := Label.new()
+		new_rec_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		new_rec_lbl.visible = false
+		_style_label(new_rec_lbl, _font_ui_bold if _font_ui_bold != null else sans_font, 15, COL_GOLD, 1)
+		vbox.add_child(new_rec_lbl)
+
 		var stats_lbl := Label.new()
 		stats_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		_style_label(stats_lbl, sans_font, 16, COL_ICE)
+		_style_label(stats_lbl, sans_font, 15, COL_ICE)
 		vbox.add_child(stats_lbl)
+
+		var board_panel := PanelContainer.new()
+		board_panel.name = "%sLeaderboardPanel" % modal_slot.capitalize()
+		var b_style := _make_card_style(Color(0.05, 0.08, 0.15, 1.0), COL_GOLD_MUTED, 0.90)
+		b_style.content_margin_left = 18.0
+		b_style.content_margin_right = 18.0
+		b_style.content_margin_top = 10.0
+		b_style.content_margin_bottom = 10.0
+		board_panel.add_theme_stylebox_override("panel", b_style)
+		board_panel.visible = false
+		vbox.add_child(board_panel)
+
+		var board_vbox := VBoxContainer.new()
+		board_vbox.add_theme_constant_override("separation", 5)
+		board_panel.add_child(board_vbox)
+
+		var board_title := Label.new()
+		board_title.text = Loc.t(&"leaderboard_title")
+		board_title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_style_label(board_title, _font_ui_bold if _font_ui_bold != null else sans_font, 14, COL_GOLD)
+		board_vbox.add_child(board_title)
+
+		var board_body := Label.new()
+		board_body.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		_style_label(board_body, sans_font, 14, COL_IVORY)
+		board_vbox.add_child(board_body)
+
 		if modal_slot == "defeat":
+			_defeat_score_label = score_lbl
+			_defeat_new_record_label = new_rec_lbl
 			_defeat_stats_label = stats_lbl
+			_defeat_board_panel = board_panel
+			_defeat_board_title = board_title
+			_defeat_board_body = board_body
 		elif modal_slot == "victory":
+			_victory_score_label = score_lbl
+			_victory_new_record_label = new_rec_lbl
 			_victory_stats_label = stats_lbl
+			_victory_board_panel = board_panel
+			_victory_board_title = board_title
+			_victory_board_body = board_body
 
 	var btn_box := VBoxContainer.new()
 	btn_box.size_flags_horizontal = Control.SIZE_SHRINK_CENTER

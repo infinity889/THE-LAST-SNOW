@@ -2,6 +2,7 @@ extends Control
 
 const Copy := preload("res://menu/copy.gd")
 const Flags := preload("res://menu/flags.gd")
+const ScoreRecordsScript := preload("res://scripts/gameplay/score_records.gd")
 const Snowfall := preload("res://menu/snowfall.gd")
 const Curtain := preload("res://menu/curtain.gd")
 const ART := preload("res://menu/parlor.webp")
@@ -222,6 +223,14 @@ func _build_menu() -> void:
 	about_button = _menu_action(actions, &"About", _open_overlay.bind("about"), &"bell")
 	quit_button = _menu_action(actions, &"Quit", _open_overlay.bind("quit"), &"fir")
 	_link_vertical([play_button, settings_button, about_button, quit_button, language_picker])
+	var best_spacer := Control.new()
+	best_spacer.custom_minimum_size.y = 14
+	best_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_child(best_spacer)
+	labels.best_score = _label("", 18, GOLD)
+	labels.best_score.add_theme_color_override("font_shadow_color", Color("#05090cea"))
+	labels.best_score.add_theme_constant_override("shadow_offset_y", 2)
+	column.add_child(labels.best_score)
 
 	_line(menu_frame)
 	var footer := HBoxContainer.new()
@@ -420,6 +429,11 @@ func _localize() -> void:
 	for key: String in ["eyebrow", "hero", "title", "credit"]:
 		labels[key].text = _text(key)
 	labels.cast_line.text = "  ·  ".join(cast.slice(0, 2).map(func(entry: CastEntry) -> String: return _text(entry.title_key)))
+	if labels.has("best_score"):
+		var best := ScoreRecordsScript.load_best_score(SETTINGS)
+		labels.best_score.visible = best > 0
+		if best > 0:
+			labels.best_score.text = _text("bestScore") % ScoreRecordsScript.format_score(best)
 	labels.eyebrow.text = labels.eyebrow.text.to_upper()
 	labels.hero.add_theme_font_size_override("font_size", 79 if locale == "kk" else 104)
 	play_button.text = _text("play")

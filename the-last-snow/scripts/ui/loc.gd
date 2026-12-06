@@ -243,6 +243,17 @@ const STRINGS_RU := {
 	&"victory_stats_full": "Волны: %d / %d\nМышиный король: Побеждён\nМышей побеждено: %d (Солдаты: %d · Лучники: %d)\nБрошено снежков: %d  ·  Стен починено: %d\nЗдоровье замка: %d / %d\nВремя прохождения: %02d:%02d",
 	&"stats_wave_tutorial": "Обучение",
 	&"stats_wave_num": "Волна %d / %d",
+
+	# --- Score & Local Leaderboard ---
+	&"hud_score_title": "★ СЧЁТ",
+	&"hud_best_score_short": "Рекорд: %s",
+	&"score_result_line": "★ СЧЁТ: %s   ·   РЕКОРД: %s",
+	&"score_new_record": "★ НОВЫЙ РЕКОРД! ★",
+	&"leaderboard_title": "ТАБЛИЦА РЕКОРДОВ (ТОП-5)",
+	&"leaderboard_entry_win": "#%d  %s очк.  ·  Победа (%02d:%02d)",
+	&"leaderboard_entry_loss": "#%d  %s очк.  ·  Волна %d (%02d:%02d)",
+	&"leaderboard_entry_boss": "#%d  %s очк.  ·  Босс (%02d:%02d)",
+	&"leaderboard_empty": "Пока нет записей",
 }
 
 const STRINGS_EN := {
@@ -468,6 +479,17 @@ const STRINGS_EN := {
 	&"victory_stats_full": "Waves: %d / %d\nMouse King: Defeated\nMice defeated: %d (Soldiers: %d · Archers: %d)\nSnowballs thrown: %d  ·  Walls repaired: %d\nCastle health: %d / %d\nCompletion time: %02d:%02d",
 	&"stats_wave_tutorial": "Tutorial",
 	&"stats_wave_num": "Wave %d / %d",
+
+	# --- Score & Local Leaderboard ---
+	&"hud_score_title": "★ SCORE",
+	&"hud_best_score_short": "Best: %s",
+	&"score_result_line": "★ SCORE: %s   ·   BEST: %s",
+	&"score_new_record": "★ NEW RECORD! ★",
+	&"leaderboard_title": "LEADERBOARD (TOP 5)",
+	&"leaderboard_entry_win": "#%d  %s pts  ·  Victory (%02d:%02d)",
+	&"leaderboard_entry_loss": "#%d  %s pts  ·  Wave %d (%02d:%02d)",
+	&"leaderboard_entry_boss": "#%d  %s pts  ·  Boss (%02d:%02d)",
+	&"leaderboard_empty": "No records yet",
 }
 
 const STRINGS_KK := {
@@ -693,6 +715,17 @@ const STRINGS_KK := {
 	&"victory_stats_full": "Толқындар: %d / %d\nТышқан патшасы: Жеңілді\nЖеңілген тышқандар: %d (Сарбаздар: %d · Садақшылар: %d)\nЛақтырылған қар добы: %d  ·  Жөнделген қабырға: %d\nҚамал денсаулығы: %d / %d\nӨту уақыты: %02d:%02d",
 	&"stats_wave_tutorial": "Оқыту",
 	&"stats_wave_num": "Толқын %d / %d",
+
+	# --- Score & Local Leaderboard ---
+	&"hud_score_title": "★ ҰПАЙ",
+	&"hud_best_score_short": "Рекорд: %s",
+	&"score_result_line": "★ ҰПАЙ: %s   ·   РЕКОРД: %s",
+	&"score_new_record": "★ ЖАҢА РЕКОРД! ★",
+	&"leaderboard_title": "РЕКОРДТАР КЕСТЕСІ (ТОП-5)",
+	&"leaderboard_entry_win": "#%d  %s ұпай  ·  Жеңіс (%02d:%02d)",
+	&"leaderboard_entry_loss": "#%d  %s ұпай  ·  Толқын %d (%02d:%02d)",
+	&"leaderboard_entry_boss": "#%d  %s ұпай  ·  Босс (%02d:%02d)",
+	&"leaderboard_empty": "Әзірге жазбалар жоқ",
 }
 
 
