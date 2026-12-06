@@ -1,0 +1,32 @@
+[gd_resource type="Resource" script_class="GiftDefinition" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/gifts/gift_definition.gd" id="1_def"]
+
+[resource]
+script = ExtResource("1_def")
+gift_type = 2
+id = &"christmas_miracle"
+display_name_en = "Christmas Miracle"
+display_name_ru = "Рождественское чудо"
+display_name_kk = "Рождество ғажайыбы"
+banner_title_ru = "РОЖДЕСТВЕНСКОЕ ЧУДО"
+banner_title_en = "CHRISTMAS MIRACLE"
+banner_title_kk = "РОЖДЕСТВО ҒАЖАЙЫБЫ"
+effect_summary_ru = "Рождественское чудо"
+effect_summary_en = "Christmas Miracle"
+effect_summary_kk = "Рождество ғажайыбы"
+rarity = 2
+spawn_weight = 5.0
+min_wave = 2
+max_spawns_per_run = 1
+duration = 0.0
+effect_strength = 0.1
+is_instant = true
+main_color = Color(0.847059, 0.678431, 0.270588, 1)
+secondary_color = Color(0.658824, 0.470588, 0.141176, 1)
+ribbon_color = Color(0.556863, 0.14902, 0.207843, 1)
+accent_color = Color(1, 0.890196, 0.603922, 1)
+box_size = Vector3(0.64, 0.62, 0.64)
+particle_count = 18
+hud_icon_symbol = "★"
+pickup_sfx = &"magic_burst"

@@ -1,0 +1,32 @@
+[gd_resource type="Resource" script_class="GiftDefinition" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://scripts/gifts/gift_definition.gd" id="1_def"]
+
+[resource]
+script = ExtResource("1_def")
+gift_type = 1
+id = &"endless_blizzard"
+display_name_en = "Endless Blizzard"
+display_name_ru = "Бесконечная метель"
+display_name_kk = "Шексіз боран"
+banner_title_ru = "БЕСКОНЕЧНАЯ МЕТЕЛЬ"
+banner_title_en = "ENDLESS BLIZZARD"
+banner_title_kk = "ШЕКСІЗ БОРАН"
+effect_summary_ru = "Бесконечные снежки"
+effect_summary_en = "Unlimited Snowballs"
+effect_summary_kk = "Шексіз қар доптары"
+rarity = 1
+spawn_weight = 30.0
+min_wave = 1
+max_spawns_per_run = -1
+duration = 10.0
+effect_strength = 1.0
+is_instant = false
+main_color = Color(0.713726, 0.188235, 0.239216, 1)
+secondary_color = Color(0.501961, 0.12549, 0.164706, 1)
+ribbon_color = Color(0.866667, 0.721569, 0.396078, 1)
+accent_color = Color(1, 0.505882, 0.462745, 1)
+box_size = Vector3(0.66, 0.48, 0.56)
+particle_count = 14
+hud_icon_symbol = "❆"
+pickup_sfx = &"wall_restore"

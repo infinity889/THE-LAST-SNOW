@@ -94,6 +94,11 @@ var _fireplace_base_pos: Vector3 = Vector3(13.85, 1.35, 4.6)
 var _fireplace_target_energy: float = 2.75
 var _fireplace_target_emission: float = 2.25
 var _tree_light_level: float = 1.0
+var _tree_gift_charge_boost: float = 0.0
+var _tree_gift_flash_boost: float = 0.0
+var _tree_gift_wave_progress: float = -1.0
+var _tree_star_material: StandardMaterial3D = null
+var _base_tree_star_emission: float = 1.85
 var _festive_blend: float = 1.0
 var _atmosphere_time: float = 0.0
 var _cam_follow_offset: Vector3 = Vector3.ZERO
@@ -255,20 +260,34 @@ func _process(delta: float) -> void:
 			if hmat != null:
 				hmat.albedo_color.a = clampf((0.20 + fireplace_heat_level * 0.14) * (1.0 + flicker * 1.2), 0.10, 0.38)
 
-	# Restrained warm festive Christmas tree shimmer
+	# Restrained warm festive Christmas tree shimmer (+ optional temporary Christmas Blessings charge/release overlay)
 	if _tree_lights_material != null and _tree_light_level > 0.01:
 		var twinkle := 0.96 + 0.04 * sin(_atmosphere_time * 2.0) + 0.02 * cos(_atmosphere_time * 4.1)
-		_tree_lights_material.emission_energy_multiplier = tree_lights_on_emission * _tree_light_level * twinkle
+		var gift_light_mult := 1.0 + _tree_gift_charge_boost * 0.58 + _tree_gift_flash_boost * 0.95
+		_tree_lights_material.emission_energy_multiplier = tree_lights_on_emission * _tree_light_level * twinkle * gift_light_mult
+		if _tree_star_material != null:
+			var star_mult := 1.0 + _tree_gift_charge_boost * 1.25 + _tree_gift_flash_boost * 2.25
+			_tree_star_material.emission_energy_multiplier = _base_tree_star_emission * clampf(_tree_light_level, 0.0, 1.0) * star_mult
 		if christmas_ambient_light != null:
 			var base_tree_e := lerpf(0.0, _base_christmas_light_energy, clampf(_tree_light_level, 0.0, 1.0))
-			christmas_ambient_light.light_energy = base_tree_e * (0.97 + 0.03 * sin(_atmosphere_time * 2.0))
+			var amb_mult := 1.0 + _tree_gift_charge_boost * 0.34 + _tree_gift_flash_boost * 0.52
+			christmas_ambient_light.light_energy = base_tree_e * (0.97 + 0.03 * sin(_atmosphere_time * 2.0)) * amb_mult
+		var halo_count := maxi(1, _tree_glow_halos.size())
 		for i in range(_tree_glow_halos.size()):
 			var halo := _tree_glow_halos[i]
 			if halo != null and halo.mesh != null:
 				var hm := halo.mesh.surface_get_material(0) as StandardMaterial3D
 				if hm != null:
 					var wave := 0.92 + 0.08 * sin(_atmosphere_time * (1.7 + float(i % 3) * 0.50) + float(i) * 1.7)
-					hm.albedo_color.a = _tree_glow_base_alphas[i] * clampf(_tree_light_level, 0.0, 1.0) * wave
+					var halo_boost := 1.0 + _tree_gift_charge_boost * (0.75 if i == 0 else 0.38)
+					if _tree_gift_flash_boost > 0.001 and i == 0:
+						halo_boost += _tree_gift_flash_boost * 1.15
+					if _tree_gift_wave_progress >= 0.0 and _tree_gift_wave_progress <= 1.2:
+						var frac_i := float(i) / float(maxi(1, halo_count - 1))
+						var dist_w := absf(frac_i - _tree_gift_wave_progress)
+						var band := clampf(1.0 - dist_w / 0.36, 0.0, 1.0)
+						halo_boost += band * band * 0.95
+					hm.albedo_color.a = clampf(_tree_glow_base_alphas[i] * clampf(_tree_light_level, 0.0, 1.0) * wave * halo_boost, 0.0, 0.72)
 
 	# Subtle warm breathing on garland fairy lights & batched halos
 	if _garland_lights_material != null:
@@ -765,6 +784,9 @@ func set_tree_lights_intensity(normalized_intensity: float) -> void:
 	if _tree_lights_material != null:
 		_tree_lights_material.emission_enabled = clamped > 0.001
 		_tree_lights_material.emission_energy_multiplier = tree_lights_on_emission * clamped
+	if _tree_star_material != null:
+		_tree_star_material.emission_enabled = clamped > 0.001
+		_tree_star_material.emission_energy_multiplier = _base_tree_star_emission * clampf(clamped, 0.0, 1.0)
 	if christmas_ambient_light != null:
 		christmas_ambient_light.light_energy = lerpf(0.0, _base_christmas_light_energy, clampf(clamped, 0.0, 1.0))
 	for i in range(_tree_glow_halos.size()):
@@ -775,6 +797,51 @@ func set_tree_lights_intensity(normalized_intensity: float) -> void:
 				var hm := halo.mesh.surface_get_material(0) as StandardMaterial3D
 				if hm != null:
 					hm.albedo_color.a = _tree_glow_base_alphas[i] * clampf(clamped, 0.0, 1.0)
+
+
+## Temporary non-destructive Christmas Blessings lighting boost for the Christmas tree.
+## Preserves all original baseline lighting values and never interferes with the opening cinematic.
+func set_tree_gift_magic_state(charge_level: float, flash_level: float, wave_progress: float = -1.0) -> void:
+	_tree_gift_charge_boost = clampf(charge_level, 0.0, 1.0)
+	_tree_gift_flash_boost = clampf(flash_level, 0.0, 1.0)
+	_tree_gift_wave_progress = wave_progress
+	if _tree_light_level > 0.01:
+		var gift_light_mult := 1.0 + _tree_gift_charge_boost * 0.58 + _tree_gift_flash_boost * 0.95
+		if _tree_lights_material != null:
+			_tree_lights_material.emission_energy_multiplier = tree_lights_on_emission * _tree_light_level * gift_light_mult
+		if _tree_star_material != null:
+			var star_mult := 1.0 + _tree_gift_charge_boost * 1.25 + _tree_gift_flash_boost * 2.25
+			_tree_star_material.emission_energy_multiplier = _base_tree_star_emission * clampf(_tree_light_level, 0.0, 1.0) * star_mult
+		if christmas_ambient_light != null:
+			var base_tree_e := lerpf(0.0, _base_christmas_light_energy, clampf(_tree_light_level, 0.0, 1.0))
+			christmas_ambient_light.light_energy = base_tree_e * (1.0 + _tree_gift_charge_boost * 0.34 + _tree_gift_flash_boost * 0.52)
+
+
+func reset_tree_gift_magic_state() -> void:
+	_tree_gift_charge_boost = 0.0
+	_tree_gift_flash_boost = 0.0
+	_tree_gift_wave_progress = -1.0
+	set_tree_lights_intensity(_tree_light_level)
+
+
+func get_christmas_tree_base_position() -> Vector3:
+	var col := get_node_or_null("CollisionGeometry/FurnitureCollisions/ChristmasTreeCollision") as Node3D
+	if col != null:
+		return Vector3(col.global_position.x, 0.0, col.global_position.z)
+	return Vector3(-14.0, 0.0, 10.6)
+
+
+func get_christmas_tree_star_position() -> Vector3:
+	if tree_star != null and is_instance_valid(tree_star) and tree_star.is_inside_tree():
+		return tree_star.global_position
+	var base := get_christmas_tree_base_position()
+	return Vector3(base.x, 5.98, base.z)
+
+
+func get_christmas_tree_gift_spawn_position() -> Vector3:
+	var base := get_christmas_tree_base_position()
+	# Emerge cleanly from beneath the lower tree branches facing into the parlor
+	return Vector3(base.x + 1.65, 0.65, base.z - 1.45)
 
 
 func set_castle_lights_enabled(enabled: bool) -> void:
@@ -1242,7 +1309,8 @@ func _build_diorama_polish() -> void:
 				star_mat.albedo_color = Color(1.0, 0.84, 0.44, 1.0)
 				star_mat.emission_enabled = true
 				star_mat.emission = Color(1.0, 0.76, 0.30, 1.0)
-				star_mat.emission_energy_multiplier = 1.85
+				star_mat.emission_energy_multiplier = _base_tree_star_emission
+				_tree_star_material = star_mat
 
 	# 1. Far-plane radial midnight winter-night backdrop attached to GameplayCamera
 	if _diorama_backdrop == null and gameplay_camera != null:
