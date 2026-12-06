@@ -132,6 +132,11 @@ func step_melting(step_dt: float) -> void:
 		for node in get_tree().get_nodes_in_group(&"parlor_meltable"):
 			if not is_instance_valid(node) or not (node is Node3D):
 				continue
+			if node.has_method("apply_fireplace_wall_heat") and node.has_method("get_distance_to_surface_xz"):
+				var wall_d := float(node.call("get_distance_to_surface_xz", _heat_origin))
+				if wall_d <= radius:
+					snowball_melted += float(node.call("apply_fireplace_wall_heat", current_fuel_level, step_dt))
+				continue
 			if not node.has_method("apply_heat_melt"):
 				continue
 			var pos := (node as Node3D).global_position

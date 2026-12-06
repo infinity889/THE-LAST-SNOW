@@ -47,6 +47,7 @@ var _arena_bounds: Rect2 = Rect2(-16.5, -13.5, 33.0, 27.0)
 var _ball_mesh: MeshInstance3D = null
 var _reserve_meshes: Array[MeshInstance3D] = []
 var _first_person_hold: bool = false
+var _unlimited_throwing_ammo: bool = false
 var _throw_cooldown_timer: float = 0.0
 var _last_player_pos: Vector3 = Vector3.ZERO
 
@@ -73,6 +74,25 @@ func setup(snow_grid: Node, projectiles_root: Node, bounds: Rect2 = Rect2(-16.5,
 
 func is_holding() -> bool:
 	return not _ball_masses.is_empty()
+
+
+func has_unlimited_throwing_ammo() -> bool:
+	return _unlimited_throwing_ammo
+
+
+func set_unlimited_throwing_ammo(enabled: bool) -> void:
+	if _unlimited_throwing_ammo == enabled:
+		return
+	_unlimited_throwing_ammo = enabled
+	if can_throw_any():
+		_sync_world_visuals(_last_player_pos, Vector3.FORWARD)
+	else:
+		_hide_visuals()
+	_emit_state()
+
+
+func can_throw_any() -> bool:
+	return (not _ball_masses.is_empty()) or _unlimited_throwing_ammo
 
 
 func has_snowball_on_ground() -> bool:
@@ -107,6 +127,7 @@ func reset() -> void:
 	state = SnowballState.NONE
 	snow_amount = 0.0
 	_ball_masses.clear()
+	_unlimited_throwing_ammo = false
 	_throw_cooldown_timer = 0.0
 	_hide_visuals()
 	_emit_state()
@@ -179,7 +200,7 @@ func update_snowball(player_pos: Vector3, facing_dir: Vector3, _move_dir: Vector
 	var dir := _flat_dir(facing_dir)
 	_set_world_pos(player_pos + dir * 0.45)
 
-	if not is_holding():
+	if not can_throw_any():
 		_hide_visuals()
 		return 0.0
 
@@ -188,7 +209,7 @@ func update_snowball(player_pos: Vector3, facing_dir: Vector3, _move_dir: Vector
 
 
 func can_launch() -> bool:
-	if _ball_masses.is_empty():
+	if _ball_masses.is_empty() and not _unlimited_throwing_ammo:
 		return false
 	if _throw_cooldown_timer > EPSILON:
 		return false
@@ -206,12 +227,19 @@ func launch(spawn_pos: Vector3, aim_direction: Vector3, use_3d_arc: bool = true)
 	if not can_launch():
 		return null
 
-	var launched_amount: float = _ball_masses.pop_back()
-	_recompute_snow_state()
+	var used_virtual_ammo := _unlimited_throwing_ammo
+	var launched_amount: float = snow_per_ball
+	if not used_virtual_ammo:
+		launched_amount = _ball_masses.pop_back()
+		_recompute_snow_state()
 	_throw_cooldown_timer = throw_cooldown
 
 	var dir := aim_direction.normalized() if aim_direction.length_squared() > 0.0001 else Vector3.FORWARD
 	var proj := SnowballProjectileScene.instantiate() as SnowballProjectile
+	if used_virtual_ammo:
+		# Virtual snowballs from Endless Blizzard deal identical normal damage/speed/physics
+		# without inflating floor snow conservation or altering real inventory.
+		proj.snow_recovery_ratio = 0.0
 	if _projectiles_root != null and is_instance_valid(_projectiles_root):
 		_projectiles_root.add_child(proj)
 	proj.position = spawn_pos
@@ -219,7 +247,7 @@ func launch(spawn_pos: Vector3, aim_direction: Vector3, use_3d_arc: bool = true)
 		proj.global_position = spawn_pos
 	proj.launch_setup(launched_amount, dir, _snow_grid, _arena_bounds, -1.0, use_3d_arc)
 
-	if not is_holding():
+	if not can_throw_any():
 		_hide_visuals()
 	else:
 		_sync_world_visuals(_last_player_pos, _flat_dir(dir))
@@ -227,6 +255,23 @@ func launch(spawn_pos: Vector3, aim_direction: Vector3, use_3d_arc: bool = true)
 	_emit_state()
 	snowball_launched.emit(proj, launched_amount)
 	return proj
+
+
+## Atomically consumes `count` snowballs from the authoritative handheld inventory
+## (used by snow-based wall repair and destroyed-wall restoration).
+## Never consumes partially if inventory < count; emits snowball_changed once.
+func consume_snowballs(count: int) -> bool:
+	if count <= 0 or _ball_masses.size() < count:
+		return false
+	for _i in range(count):
+		_ball_masses.pop_back()
+	_recompute_snow_state()
+	if not is_holding():
+		_hide_visuals()
+	else:
+		_sync_world_visuals(_last_player_pos, Vector3.FORWARD)
+	_emit_state()
+	return true
 
 
 ## Called by FireplaceHeatController when the player stands in the fireplace heat zone while holding snowballs.
@@ -259,7 +304,7 @@ func set_first_person_hold(enabled: bool) -> void:
 	_first_person_hold = enabled
 	if enabled:
 		_hide_visuals()
-	elif is_holding():
+	elif can_throw_any():
 		_sync_world_visuals(_last_player_pos, Vector3.FORWARD)
 
 
@@ -294,7 +339,7 @@ func _ensure_visuals() -> void:
 
 
 func _sync_world_visuals(player_pos: Vector3, dir: Vector3) -> void:
-	if _first_person_hold or not is_holding():
+	if _first_person_hold or not can_throw_any():
 		_hide_visuals()
 		return
 

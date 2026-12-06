@@ -26,7 +26,8 @@ signal cells_updated(indices: PackedInt32Array)
 @export var cell_capacity: float = 1.0
 
 @export_group("Gameplay Tuning")
-@export var initial_snow_budget: float = 520.0
+@export var initial_snow_budget: float = 1050.0
+@export var initial_max_cell_fill: float = 0.88
 @export var deep_snow_speed_multiplier: float = 0.45
 @export var clean_floor_speed_multiplier: float = 1.0
 
@@ -179,22 +180,27 @@ func prepare_initial_snow_layout() -> void:
 			if _is_inside_exclusion(wp):
 				_blocked[idx] = 1
 
-	# Organic snow distribution: covers enemy routes (A/B/C), central drifts around
-	# the toy castle, globe shatter zone, and tactical side drifts, while keeping
-	# fireplace heat zone clear and avoiding rigid square edges.
+	# Expansive organic battlefield snow distribution (~85-90% of playable floor):
+	# Forms a continuous winter blanket emanating from the shattered snow globe with
+	# moderate baseline snow depth, deeper drifts along invasion routes & globe/castle
+	# approaches, small naturally uncovered parquet pockets, and a partially clear
+	# fireplace hearth heat zone.
 	var tactical_drifts: Array[Dictionary] = [
-		{"pos": Vector3(_globe_origin.x + 2.4, 0.0, _globe_origin.z - 2.4), "radius": 4.2, "weight": 0.95},
-		{"pos": Vector3(-5.8, 0.0, 4.2), "radius": 3.8, "weight": 0.92},
-		{"pos": Vector3(4.5, 0.0, 3.8), "radius": 3.3, "weight": 0.80},
-		{"pos": Vector3(0.0, 0.0, -5.8), "radius": 3.5, "weight": 0.88},
-		{"pos": Vector3(-8.5, 0.0, -1.2), "radius": 3.2, "weight": 0.82},
-		{"pos": Vector3(6.8, 0.0, -3.5), "radius": 3.4, "weight": 0.85},
-		{"pos": Vector3(0.0, 0.0, 4.8), "radius": 3.4, "weight": 0.90},
+		{"pos": Vector3(_globe_origin.x + 2.2, 0.0, _globe_origin.z - 2.2), "radius": 4.8, "weight": 0.96},
+		{"pos": Vector3(-5.8, 0.0, 4.2), "radius": 4.2, "weight": 0.90},
+		{"pos": Vector3(4.5, 0.0, 3.8), "radius": 3.6, "weight": 0.78},
+		{"pos": Vector3(0.0, 0.0, -5.8), "radius": 4.2, "weight": 0.88},
+		{"pos": Vector3(-8.8, 0.0, -1.6), "radius": 4.0, "weight": 0.84},
+		{"pos": Vector3(6.8, 0.0, -3.6), "radius": 4.0, "weight": 0.86},
+		{"pos": Vector3(0.0, 0.0, 5.2), "radius": 3.8, "weight": 0.90},
+		{"pos": Vector3(_window_zone.x - 1.2, 0.0, _window_zone.z), "radius": 3.8, "weight": 0.88},
 	]
 
 	var weights := PackedFloat32Array()
 	weights.resize(count)
 	weights.fill(0.0)
+	var min_cover_depth := 0.22
+	var max_init_cap := minf(cell_capacity, clampf(initial_max_cell_fill, 0.45, 1.0))
 
 	for cz in range(rows):
 		for cx in range(columns):
@@ -203,51 +209,80 @@ func prepare_initial_snow_layout() -> void:
 				continue
 			var wp := cell_to_world(Vector2i(cx, cz))
 
-			# Keep fireplace melting hearth mostly clear initially
+			# Multi-scale organic noise for natural undulating depth & small bare pockets
+			var organic_noise := (
+				sin(wp.x * 0.43 + wp.z * 0.27) * 0.28
+				+ cos(wp.x * 0.29 - wp.z * 0.51) * 0.28
+				+ sin((wp.x + wp.z) * 0.71) * 0.14
+			) # approx [-0.70, +0.70]
+			var pocket_noise := (
+				sin(wp.x * 0.55 - wp.z * 0.47 + 1.1) * 0.42
+				+ cos(wp.x * 0.36 + wp.z * 0.62 - 0.7) * 0.38
+				+ sin((wp.x - wp.z) * 0.83) * 0.20
+			) # approx [-1.0, +1.0]
+
+			# Keep fireplace hearth partially clear with an organic feathered boundary
 			var heat_d := _flat_dist(wp, _heat_origin)
-			if heat_d < _heat_exclusion_radius:
+			var hearth_clear_r := (_heat_exclusion_radius - 0.75) + organic_noise * 0.65
+			if heat_d < hearth_clear_r:
 				continue
 
-			# Subtle organic multi-sine noise so drift edges look natural & fluffy
-			var organic_noise := (
-				sin(wp.x * 0.43 + wp.z * 0.27) * 0.25
-				+ cos(wp.x * 0.29 - wp.z * 0.51) * 0.25
-				+ sin((wp.x + wp.z) * 0.71) * 0.12
-			) # approx [-0.62, +0.62]
+			# Base connected snow blanket across the playable parlor floor (moderate depth)
+			var base_w := clampf(0.42 + organic_noise * 0.18, 0.24, 0.62)
 
-			var w := 0.0
-			# 1. Invasion route snow (strategic defense that players risk clearing!)
+			# Deeper snow accumulations along invasion routes and key tactical zones
+			var feature_w := 0.0
 			for poly in _route_polylines:
 				var d := _dist_to_polyline(wp, poly)
-				var eff_rad := 2.65 + organic_noise * 0.85
+				var eff_rad := 2.85 + organic_noise * 0.80
 				if d < eff_rad:
-					var rw := clampf(1.0 - (d / eff_rad) * 0.68, 0.22, 1.0)
-					w = maxf(w, rw)
+					var rw := clampf(1.0 - (d / eff_rad) * 0.62, 0.32, 1.0)
+					feature_w = maxf(feature_w, rw)
 
-			# 2. Tactical side & central drifts
 			for drift in tactical_drifts:
 				var d := _flat_dist(wp, drift["pos"])
-				var eff_rad := float(drift["radius"]) + organic_noise * 0.9
+				var eff_rad := float(drift["radius"]) + organic_noise * 0.85
 				if d < eff_rad:
-					var dw := float(drift["weight"]) * clampf(1.0 - (d / eff_rad) * 0.72, 0.18, 1.0)
-					w = maxf(w, dw)
+					var dw := float(drift["weight"]) * clampf(1.0 - (d / eff_rad) * 0.68, 0.26, 1.0)
+					feature_w = maxf(feature_w, dw)
 
-			# 3. Soft taper near fireplace perimeter
-			if heat_d < _heat_exclusion_radius + 2.2:
-				var fade := clampf((heat_d - _heat_exclusion_radius) / 2.2, 0.0, 1.0)
-				w *= fade
+			# Preserve small naturally uncovered wooden parquet pockets (~6-8% of floor)
+			# primarily in outer/off-route regions so the room looks organic, not stamped
+			var dist_castle := _flat_dist(wp, Vector3.ZERO)
+			if feature_w < 0.48 and dist_castle > 4.6 and pocket_noise < -0.42:
+				continue
 
-			if w > 0.16:
-				weights[idx] = w * clampf(0.82 + organic_noise * 0.28, 0.45, 1.15)
+			var w := maxf(base_w, feature_w)
 
-	# Distribute initial_snow_budget proportionally with capacity clamping
+			# Soft organic taper near fireplace heat perimeter
+			if heat_d < hearth_clear_r + 2.4:
+				var fade := clampf((heat_d - hearth_clear_r) / 2.4, 0.0, 1.0)
+				w *= lerpf(0.38, 1.0, fade)
+
+			weights[idx] = maxf(0.18, w * clampf(0.88 + organic_noise * 0.24, 0.55, 1.18))
+
+	# Seed covered cells with a moderate visual floor so every covered cell reads
+	# continuously, then distribute the remaining initial_snow_budget proportionally
+	# into deeper drifts without maxing out the entire room.
+	var covered_count := 0
+	for i in range(count):
+		if weights[i] > 0.0:
+			covered_count += 1
+
 	var remaining := initial_snow_budget
+	if covered_count > 0:
+		var base_seed := minf(min_cover_depth, remaining / float(covered_count))
+		for i in range(count):
+			if weights[i] > 0.0:
+				_target_initial_snow[i] = base_seed
+				remaining -= base_seed
+
 	for _iter in range(10):
 		if remaining <= EPSILON:
 			break
 		var wsum := 0.0
 		for i in range(count):
-			if weights[i] > 0.0 and _target_initial_snow[i] < cell_capacity - EPSILON:
+			if weights[i] > 0.0 and _target_initial_snow[i] < max_init_cap - EPSILON:
 				wsum += weights[i]
 		if wsum <= EPSILON:
 			break
@@ -255,7 +290,7 @@ func prepare_initial_snow_layout() -> void:
 		for i in range(count):
 			if weights[i] <= 0.0:
 				continue
-			var headroom := cell_capacity - _target_initial_snow[i]
+			var headroom := max_init_cap - _target_initial_snow[i]
 			if headroom <= EPSILON:
 				continue
 			var share := remaining * (weights[i] / wsum)
@@ -420,6 +455,146 @@ func get_snow_in_radius(world_position: Vector3, radius: float) -> float:
 
 func get_total_snow() -> float:
 	return _total_snow
+
+
+func get_playable_cell_count() -> int:
+	var playable := 0
+	for i in range(_blocked.size()):
+		if _blocked[i] == 0:
+			playable += 1
+	return playable
+
+
+func get_covered_playable_cell_count(min_depth: float = 0.05) -> int:
+	var covered := 0
+	var count := mini(_blocked.size(), _snow_amount.size())
+	for i in range(count):
+		if _blocked[i] == 0 and _surface_state[i] == SurfaceState.SNOW and _snow_amount[i] >= min_depth:
+			covered += 1
+	return covered
+
+
+func get_snow_coverage_ratio(min_depth: float = 0.05) -> float:
+	var playable := get_playable_cell_count()
+	if playable <= 0:
+		return 0.0
+	return float(get_covered_playable_cell_count(min_depth)) / float(playable)
+
+
+func get_target_initial_coverage_ratio(min_depth: float = 0.05) -> float:
+	if not _layout_prepared:
+		prepare_initial_snow_layout()
+	var playable := 0
+	var covered := 0
+	var count := mini(_blocked.size(), _target_initial_snow.size())
+	for i in range(count):
+		if _blocked[i] == 0:
+			playable += 1
+			if _target_initial_snow[i] >= min_depth:
+				covered += 1
+	if playable <= 0:
+		return 0.0
+	return float(covered) / float(playable)
+
+
+func get_cell_blocked(world_position: Vector3) -> bool:
+	if _blocked.is_empty():
+		return true
+	var c := world_to_cell(world_position)
+	return _blocked[c.y * columns + c.x] == 1
+
+
+## Localized snow replenishment (used by SnowGlobeController's periodic magical pulse).
+## Deposits snow ONLY on accessible non-blocked floor cells inside radius, never exceeds
+## individual cell capacity, and preferentially replenishes depleted or partially depleted
+## cells. If nearby cells are full, returns 0.0 without spilling snow elsewhere.
+func add_snow_localized(
+	world_position: Vector3,
+	radius: float,
+	amount: float,
+	prefer_depleted: bool = true,
+	max_cell_cap_override: float = -1.0
+) -> float:
+	if amount <= EPSILON or radius <= 0.0 or _snow_amount.is_empty():
+		return 0.0
+	var cap := cell_capacity if max_cell_cap_override <= 0.0 else minf(cell_capacity, max_cell_cap_override)
+	var center := world_to_cell(world_position)
+	var step := ceili(radius / maxf(0.1, cell_size)) + 1
+	var min_x := maxi(0, center.x - step)
+	var max_x := mini(columns - 1, center.x + step)
+	var min_z := maxi(0, center.y - step)
+	var max_z := mini(rows - 1, center.y + step)
+	var rad_sq := radius * radius
+	var inv_rad := 1.0 / maxf(0.25, radius)
+
+	var valid_indices := PackedInt32Array()
+	var valid_weights := PackedFloat32Array()
+	for cz in range(min_z, max_z + 1):
+		var row_off := cz * columns
+		for cx in range(min_x, max_x + 1):
+			var idx := row_off + cx
+			if _blocked[idx] == 1 or _surface_state[idx] == SurfaceState.ICE:
+				continue
+			if _snow_amount[idx] >= cap - EPSILON:
+				continue
+			var wp := cell_to_world(Vector2i(cx, cz))
+			var dx := wp.x - world_position.x
+			var dz := wp.z - world_position.z
+			var d_sq := dx * dx + dz * dz
+			if d_sq > rad_sq + 0.0001:
+				continue
+			var d := sqrt(d_sq)
+			var radial_w := clampf(1.0 - d * inv_rad * 0.45, 0.40, 1.0)
+			var fill_ratio := clampf(_snow_amount[idx] / maxf(EPSILON, cap), 0.0, 1.0)
+			# Strongly prefer depleted / empty cells over already deep cells
+			var depletion_w := lerpf(1.65, 0.25, fill_ratio) if prefer_depleted else 1.0
+			valid_indices.append(idx)
+			valid_weights.append(radial_w * depletion_w)
+
+	if valid_indices.is_empty():
+		return 0.0
+
+	var placed := 0.0
+	var remaining := amount
+	var dirty_map: Dictionary = {}
+
+	for _pass in range(5):
+		if remaining <= EPSILON:
+			break
+		var wsum := 0.0
+		for k in range(valid_indices.size()):
+			var idx := valid_indices[k]
+			if _snow_amount[idx] < cap - EPSILON:
+				wsum += valid_weights[k]
+		if wsum <= EPSILON:
+			break
+		var step_added := 0.0
+		for k in range(valid_indices.size()):
+			var idx := valid_indices[k]
+			var headroom := cap - _snow_amount[idx]
+			if headroom <= EPSILON:
+				continue
+			var add := minf(headroom, remaining * (valid_weights[k] / wsum))
+			if add <= EPSILON:
+				continue
+			_snow_amount[idx] += add
+			_surface_state[idx] = SurfaceState.SNOW
+			step_added += add
+			placed += add
+			dirty_map[idx] = true
+		remaining -= step_added
+		if step_added <= EPSILON:
+			break
+
+	if not dirty_map.is_empty():
+		var dirty := PackedInt32Array()
+		for idx_key in dirty_map.keys():
+			dirty.append(int(idx_key))
+		_recompute_total_snow()
+		_update_visual_cells(dirty)
+		cells_updated.emit(dirty)
+		snow_changed.emit(_total_snow)
+	return placed
 
 
 func add_snow(world_position: Vector3, amount: float) -> float:

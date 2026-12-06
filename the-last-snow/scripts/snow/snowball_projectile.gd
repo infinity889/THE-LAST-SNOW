@@ -23,8 +23,8 @@ static var _next_id: int = 1
 @export var min_radius: float = 0.13
 @export var max_radius: float = 0.28
 @export var max_snow_capacity: float = 100.0
-@export var damage_per_snow: float = 2.75
-@export var min_throw_damage: float = 22.0
+@export var damage_per_snow: float = 2.5
+@export var min_throw_damage: float = 20.0
 @export var snow_recovery_ratio: float = 0.50
 @export var scatter_radius: float = 1.65
 @export var base_knockback_strength: float = 5.0
@@ -270,7 +270,7 @@ func break_apart(hit_obstacle: bool = false) -> void:
 	var returned := 0.0
 	if _snow_grid != null and is_instance_valid(_snow_grid) and snow_amount > EPSILON:
 		var return_target := snow_amount * clampf(snow_recovery_ratio, 0.0, 1.0)
-		if _snow_grid.has_method("add_snow_in_radius"):
+		if return_target > EPSILON and _snow_grid.has_method("add_snow_in_radius"):
 			returned = float(_snow_grid.call("add_snow_in_radius", floor_pos, scatter_radius, return_target))
 		if _snow_grid.has_method("spawn_snow_burst"):
 			_snow_grid.call("spawn_snow_burst", Vector3(pos.x, maxf(0.22, pos.y), pos.z), 0.78)
