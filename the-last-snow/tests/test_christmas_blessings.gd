@@ -36,7 +36,7 @@ func after_each() -> void:
 	_gm = null
 
 
-func test_01_definitions_weights_wave1_exclusion_and_single_golden_per_run(t: RefCounted) -> void:
+func test_01_definitions_weights_and_scripted_wave_gift_pools(t: RefCounted) -> void:
 	t.assert_eq(
 		ProjectSettings.get_setting("rendering/renderer/rendering_method", ""),
 		"gl_compatibility",
@@ -67,19 +67,21 @@ func test_01_definitions_weights_wave1_exclusion_and_single_golden_per_run(t: Re
 	t.assert_approx(blue.effect_strength, 1.0, 0.001, "Blue strength = 1.0 (map ice, no speed boost)")
 	t.assert_approx(red.duration, 10.0, 0.01, "Red duration = 10s")
 	t.assert_true(gold.is_instant, "Golden gift is instant event")
-	t.assert_eq(gold.min_wave, 2, "Golden gift min_wave = 2")
-	t.assert_eq(gold.max_spawns_per_run, 1, "Golden gift max_spawns_per_run = 1")
+	t.assert_eq(red.min_wave, 1, "Red gift min_wave = 1")
+	t.assert_eq(blue.min_wave, 2, "Blue gift min_wave = 2")
+	t.assert_eq(gold.min_wave, 3, "Golden gift min_wave = 3")
+	t.assert_eq(gold.max_spawns_per_run, -1, "Golden gift has no per-run spawn cap")
 	t.assert_ne(blue.box_size, red.box_size, "Blue and Red have distinct box silhouettes")
 	t.assert_ne(red.box_size, gold.box_size, "Red and Golden have distinct box silhouettes")
 	t.assert_ne(blue.hud_icon_symbol, red.hud_icon_symbol, "Blue and Red have distinct HUD icons")
 	t.assert_ne(red.hud_icon_symbol, gold.hud_icon_symbol, "Red and Golden have distinct HUD icons")
 
-	# Wave 1 weighted distribution: 0% Golden, normalized Blue ~68.4%, Red ~31.6%
+	# Wave 1 scripted pool: ONLY Red gifts (100% Red, 0% Blue, 0% Golden)
 	gmgr.set_random_seed(20261224)
 	var w1_blue := 0
 	var w1_red := 0
 	var w1_gold := 0
-	for _i in range(600):
+	for _i in range(200):
 		var d := gmgr.roll_gift_definition(1)
 		if d.gift_type == GiftDefinitionScript.GiftType.BLUE_WINTER_RUSH:
 			w1_blue += 1
@@ -87,16 +89,16 @@ func test_01_definitions_weights_wave1_exclusion_and_single_golden_per_run(t: Re
 			w1_red += 1
 		else:
 			w1_gold += 1
+	t.assert_eq(w1_red, 200, "Wave 1 spawns ONLY Red gifts")
+	t.assert_eq(w1_blue, 0, "Blue gift NEVER rolls during Wave 1")
 	t.assert_eq(w1_gold, 0, "Golden gift NEVER rolls during Wave 1")
-	var w1_blue_ratio := float(w1_blue) / 600.0
-	t.assert_true(w1_blue_ratio > 0.60 and w1_blue_ratio < 0.76, "Wave 1 normalized Blue ratio ~68.4%% (got %.3f)" % w1_blue_ratio)
 
-	# Wave 2+ distribution: ~65% Blue, ~30% Red, ~5% Golden
+	# Wave 2 scripted pool: Blue (~68.4%) and Red (~31.6%), 0% Golden
 	gmgr.set_random_seed(20261225)
 	var w2_blue := 0
 	var w2_red := 0
 	var w2_gold := 0
-	for _i in range(2000):
+	for _i in range(600):
 		var d := gmgr.roll_gift_definition(2)
 		if d.gift_type == GiftDefinitionScript.GiftType.BLUE_WINTER_RUSH:
 			w2_blue += 1
@@ -104,25 +106,62 @@ func test_01_definitions_weights_wave1_exclusion_and_single_golden_per_run(t: Re
 			w2_red += 1
 		else:
 			w2_gold += 1
-	var w2_gold_ratio := float(w2_gold) / 2000.0
-	t.assert_true(w2_gold_ratio > 0.03 and w2_gold_ratio < 0.075, "Wave 2+ Golden ratio ~5%% (got %.3f)" % w2_gold_ratio)
+	t.assert_eq(w2_gold, 0, "Golden gift NEVER rolls during Wave 2")
+	var w2_blue_ratio := float(w2_blue) / 600.0
+	t.assert_true(w2_blue_ratio > 0.60 and w2_blue_ratio < 0.76, "Wave 2 normalized Blue ratio ~68.4%% (got %.3f)" % w2_blue_ratio)
+	t.assert_true(w2_red > 120, "Wave 2 includes Red gifts (got %d)" % w2_red)
 
-	# Spawning 1 golden gift (even uncollected!) prevents any future golden gift for the entire run
+	# Wave 3 scripted pool: ONLY Golden gifts (100% Golden, repeatable without per-run cap)
+	gmgr.set_random_seed(20261226)
+	var w3_blue := 0
+	var w3_red := 0
+	var w3_gold := 0
+	for _i in range(200):
+		var d := gmgr.roll_gift_definition(3)
+		if d.gift_type == GiftDefinitionScript.GiftType.BLUE_WINTER_RUSH:
+			w3_blue += 1
+		elif d.gift_type == GiftDefinitionScript.GiftType.RED_ENDLESS_BLIZZARD:
+			w3_red += 1
+		else:
+			w3_gold += 1
+	t.assert_eq(w3_gold, 200, "Wave 3 spawns ONLY Golden gifts")
+	t.assert_eq(w3_blue, 0, "Blue gift NEVER rolls during Wave 3")
+	t.assert_eq(w3_red, 0, "Red gift NEVER rolls during Wave 3")
+
+	# Spawning a golden gift does NOT prevent subsequent golden gifts from spawning
 	_gm.skip_tutorial()
 	var g := gmgr.spawn_gift_of_type(GiftDefinitionScript.GiftType.GOLDEN_CHRISTMAS_MIRACLE)
-	t.assert_not_null(g, "Golden gift spawned")
-	t.assert_true(gmgr.golden_gift_spawned_this_run, "golden_gift_spawned_this_run marked immediately on spawn")
+	t.assert_not_null(g, "First Golden gift spawned")
+	t.assert_true(gmgr.golden_gift_spawned_this_run, "golden_gift_spawned_this_run tracks golden spawn")
 	# Expire without collecting
 	g.step_gift(2.0) # Land
 	g.step_gift(21.0) # Expire
 	var after_gold := 0
-	for _i in range(400):
+	for _i in range(100):
 		var d := gmgr.roll_gift_definition(3)
 		if d.gift_type == GiftDefinitionScript.GiftType.GOLDEN_CHRISTMAS_MIRACLE:
 			after_gold += 1
-	t.assert_eq(after_gold, 0, "Golden gift NEVER spawns twice in one run even if first was uncollected")
+	t.assert_eq(after_gold, 100, "Wave 3 continues rolling Golden gifts repeatedly after previous golden spawn")
 
-	# Resetting restores golden eligibility
+	# Boss Battle (Stage 4) pool: all 3 types (~65% Blue, ~30% Red, ~5% Golden), even after prior golden spawn
+	gmgr.set_random_seed(20261227)
+	var boss_blue := 0
+	var boss_red := 0
+	var boss_gold := 0
+	for _i in range(2000):
+		var d := gmgr.roll_gift_definition(4)
+		if d.gift_type == GiftDefinitionScript.GiftType.BLUE_WINTER_RUSH:
+			boss_blue += 1
+		elif d.gift_type == GiftDefinitionScript.GiftType.RED_ENDLESS_BLIZZARD:
+			boss_red += 1
+		else:
+			boss_gold += 1
+	var boss_gold_ratio := float(boss_gold) / 2000.0
+	t.assert_true(boss_blue > 1150, "Boss Battle includes Blue gifts (~65%%, got %d)" % boss_blue)
+	t.assert_true(boss_red > 480, "Boss Battle includes Red gifts (~30%%, got %d)" % boss_red)
+	t.assert_true(boss_gold_ratio > 0.03 and boss_gold_ratio < 0.075, "Boss Battle Golden ratio ~5%% (got %.3f)" % boss_gold_ratio)
+
+	# Resetting clears spawn tracking
 	gmgr.reset_all()
 	t.assert_false(gmgr.golden_gift_spawned_this_run, "reset_all clears golden_gift_spawned_this_run")
 
@@ -160,7 +199,7 @@ func test_02_spawn_timer_10s_combat_only_wave_preservation_and_tree_activation(t
 	gmgr.step_gift_manager(0.75)
 	t.assert_eq(gmgr.total_gifts_spawned, 1, "First gift spawned exactly at 10.0s of Wave 1 combat")
 	t.assert_not_null(gmgr.active_gift, "Active gift reference stored")
-	t.assert_eq(gmgr.active_gift.get_gift_type() != GiftDefinitionScript.GiftType.GOLDEN_CHRISTMAS_MIRACLE, true, "Wave 1 gift is not Golden")
+	t.assert_eq(gmgr.active_gift.get_gift_type(), GiftDefinitionScript.GiftType.RED_ENDLESS_BLIZZARD, "Wave 1 spawns Red gift")
 	t.assert_eq(gmgr.tree_stage, ChristmasGiftManagerScript.TreeMagicStage.RELEASE_RECOVERY, "Tree entered RELEASE_RECOVERY stage")
 
 	# Max active gifts = 1 strictly respected
@@ -187,6 +226,16 @@ func test_02_spawn_timer_10s_combat_only_wave_preservation_and_tree_activation(t
 	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.WAVE_2, "Entered WAVE_2")
 	gmgr.step_gift_manager(8.1)
 	t.assert_eq(gmgr.total_gifts_spawned, 2, "Second gift spawned 8.0s into Wave 2 using preserved timer")
+	t.assert_ne(gmgr.active_gift.get_gift_type(), GiftDefinitionScript.GiftType.GOLDEN_CHRISTMAS_MIRACLE, "Wave 2 gift is Blue or Red (never Golden)")
+
+	# Advance to Wave 3 -> spawns Golden gift
+	gmgr.active_gift.step_gift(2.0)
+	gmgr.active_gift.try_collect_by(_gm.player)
+	_gm.start_wave(3)
+	t.assert_eq(_gm.current_state, ParlorGameManagerScript.GameState.WAVE_3, "Entered WAVE_3")
+	gmgr.step_gift_manager(10.1)
+	t.assert_eq(gmgr.total_gifts_spawned, 3, "Third gift spawned in Wave 3")
+	t.assert_eq(gmgr.active_gift.get_gift_type(), GiftDefinitionScript.GiftType.GOLDEN_CHRISTMAS_MIRACLE, "Wave 3 spawns Golden gift")
 
 
 func test_03_landing_validation_flight_pre_touchdown_redirect_idle_and_expiration(t: RefCounted) -> void:

@@ -5,7 +5,11 @@ extends Node3D
 ## Controls:
 ## - Single 10-second active-combat gift countdown preserved across waves
 ## - 3-stage Christmas tree magical activation (Anticipation -> Release -> Recovery)
-## - Weighted rarity selection (Blue 65, Red 30, Golden 5; Golden >= Wave 2, max 1/run)
+## - Scripted per-wave gift pools:
+##   * Wave 1: Red only (Endless Blizzard)
+##   * Wave 2: Blue (65) & Red (30)
+##   * Wave 3: Golden only (Christmas Miracle, repeatable)
+##   * Boss Battle (Stage 4): All 3 types weighted (Blue 65, Red 30, Golden 5)
 ## - 16 validated room-wide landing locations with pre-touchdown re-validation
 ## - Max 1 active uncollected gift on the battlefield with 20-second post-landing lifetime
 ## - Dispatch of Winter Rush, Endless Blizzard, and Christmas Miracle (+ golden shockwave VFX)
@@ -50,6 +54,21 @@ signal christmas_miracle_triggered(defeated_ordinary_count: int, boss_damage_dea
 
 @export_group("Gift Definitions")
 @export var gift_definitions: Array[Resource] = []
+## Scripted per-wave gift type pools keyed by wave stage (1=Wave 1, 2=Wave 2, 3=Wave 3, 4=Boss Battle).
+## Stages not listed fall back to all definitions passing min_wave and max_spawns_per_run.
+@export var wave_gift_pools: Dictionary = {
+	1: [GiftDefinitionScript.GiftType.RED_ENDLESS_BLIZZARD],
+	2: [
+		GiftDefinitionScript.GiftType.BLUE_WINTER_RUSH,
+		GiftDefinitionScript.GiftType.RED_ENDLESS_BLIZZARD,
+	],
+	3: [GiftDefinitionScript.GiftType.GOLDEN_CHRISTMAS_MIRACLE],
+	4: [
+		GiftDefinitionScript.GiftType.BLUE_WINTER_RUSH,
+		GiftDefinitionScript.GiftType.RED_ENDLESS_BLIZZARD,
+		GiftDefinitionScript.GiftType.GOLDEN_CHRISTMAS_MIRACLE,
+	],
+}
 
 @export_group("Validated Landing Locations")
 @export var landing_positions: Array[Vector3] = [
@@ -305,20 +324,31 @@ func step_gift_manager(delta: float) -> void:
 
 
 # ==============================================================================
-# WEIGHTED RARITY SELECTION (Blue 65 / Red 30 / Golden 5, Wave >= 2, Max 1/Run)
+# SCRIPTED PER-WAVE GIFT POOLS & WEIGHTED RARITY SELECTION
+# Wave 1: Red | Wave 2: Blue (65) + Red (30) | Wave 3: Golden | Boss (4): All 3
 # ==============================================================================
+
+func get_allowed_gift_types_for_wave(wave_stage: int) -> Array:
+	if wave_gift_pools.has(wave_stage):
+		var pool_val: Variant = wave_gift_pools[wave_stage]
+		if pool_val is Array:
+			return pool_val as Array
+	return []
+
 
 func get_eligible_definitions(wave_stage: int = -1) -> Array[GiftDefinitionScript]:
 	_ensure_default_definitions()
 	var w_stage := wave_stage if wave_stage >= 0 else get_current_wave_stage()
+	var has_scripted_pool := wave_gift_pools.has(w_stage)
+	var allowed_types := get_allowed_gift_types_for_wave(w_stage)
 	var eligible: Array[GiftDefinitionScript] = []
 	for raw_def in gift_definitions:
 		var def := raw_def as GiftDefinitionScript
 		if def == null or def.spawn_weight <= 0.0:
 			continue
-		if w_stage < def.min_wave:
+		if has_scripted_pool and not allowed_types.has(def.gift_type):
 			continue
-		if def.gift_type == GiftDefinitionScript.GiftType.GOLDEN_CHRISTMAS_MIRACLE and golden_gift_spawned_this_run:
+		if w_stage < def.min_wave:
 			continue
 		if def.max_spawns_per_run >= 0:
 			var prev_count := int(_spawn_counts_by_id.get(def.id, 0))
@@ -328,13 +358,13 @@ func get_eligible_definitions(wave_stage: int = -1) -> Array[GiftDefinitionScrip
 	return eligible
 
 
-## Selects exactly one eligible GiftDefinition using proper proportional weighted random selection.
-## When golden gifts are unavailable (Wave 1 or already spawned), remaining Blue (65) and Red (30)
-## weights normalize automatically to 65/95 (~68.42%) and 30/95 (~31.58%).
+## Selects exactly one eligible GiftDefinition using proportional weighted random selection
+## within the current wave stage's scripted pool (Wave 1: Red, Wave 2: Blue+Red, Wave 3: Golden,
+## Boss Battle: Blue+Red+Golden).
 func roll_gift_definition(wave_stage: int = -1) -> GiftDefinitionScript:
 	var eligible := get_eligible_definitions(wave_stage)
 	if eligible.is_empty():
-		return get_definition_by_type(GiftDefinitionScript.GiftType.BLUE_WINTER_RUSH)
+		return get_definition_by_type(GiftDefinitionScript.GiftType.RED_ENDLESS_BLIZZARD)
 
 	var total_weight := 0.0
 	for def in eligible:
@@ -417,7 +447,6 @@ func spawn_gift_with_definition(
 	total_gifts_spawned += 1
 	_spawn_counts_by_id[def.id] = int(_spawn_counts_by_id.get(def.id, 0)) + 1
 	if def.gift_type == GiftDefinitionScript.GiftType.GOLDEN_CHRISTMAS_MIRACLE:
-		# Mark golden limit immediately on spawn — never spawns twice even if uncollected!
 		golden_gift_spawned_this_run = true
 
 	_trigger_tree_release_vfx()
